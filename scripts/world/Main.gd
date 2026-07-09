@@ -11,6 +11,8 @@ const NPC_SCENE := preload("res://scenes/npc/NPC.tscn")
 @onready var lighting_system: Node = $LightingSystem
 
 func _ready() -> void:
+	NPCConversationManager._start_prewarm()
+	print("[Main] ready has_scene_package=%s root='%s'" % [GameManager.has_scene_package(), GameManager.imported_scene_root_dir])
 	if GameManager.has_scene_package():
 		_build_imported_world()
 	else:
@@ -20,10 +22,21 @@ func _build_imported_world() -> void:
 	_clear_generated_content()
 
 	var package_data: Dictionary = GameManager.get_scene_package()
+	var characters: Dictionary = package_data.get("characters", {}) as Dictionary
+	var npcs: Array = characters.get("npcs", []) as Array
+	print("[Main] build imported world definitions=%d instances=%d npcs=%d" % [
+		(package_data.get("definitions", []) as Array).size(),
+		(package_data.get("instances", []) as Array).size(),
+		npcs.size(),
+	])
+
 	var background_path: String = GameManager.get_scene_asset_path(str(package_data.get("background_image", "")))
 	var background_texture: Texture2D = GameManager.load_texture(background_path)
 	if background_texture != null:
 		background.texture = background_texture
+		print("[Main] background loaded size=%s path='%s'" % [background_texture.get_size(), background_path])
+	else:
+		print("[Main] background load FAILED path='%s'" % background_path)
 
 	if background.texture != null:
 		background.position = background.texture.get_size() / 2.0
@@ -51,14 +64,16 @@ func _build_imported_world() -> void:
 				"sprite_file": hull_file,
 			})
 
-	var characters: Dictionary = package_data.get("characters", {}) as Dictionary
 	var npc_occupied_tiles: Dictionary = {}
 	var tile_context: Dictionary = _build_tile_context(package_data, background.texture)
-	for npc in characters.get("npcs", []):
+	var spawned_count := 0
+	for npc in npcs:
 		if npc is Dictionary:
 			var npc_data: Dictionary = npc as Dictionary
 			_spawn_npc(npc_data, tile_context, npc_occupied_tiles)
 			npc_occupied_tiles[_tile_key(_read_tile_position(npc_data))] = true
+			spawned_count += 1
+	print("[Main] spawned_npcs=%d generated_children=%d" % [spawned_count, generated_characters.get_child_count()])
 
 	var occupied_tiles: Dictionary = GameManager.get_blocked_tiles(package_data)
 	for key in occupied_tiles.keys():
@@ -117,6 +132,13 @@ func _create_layered_prop_sprite(file_name: String, tile_position: Vector2i, par
 func _spawn_npc(npc_data: Dictionary, tile_context: Dictionary, occupied_tiles: Dictionary) -> void:
 	var npc: CharacterBody2D = NPC_SCENE.instantiate() as CharacterBody2D
 	generated_characters.add_child(npc)
+	var tile_position: Vector2i = _read_tile_position(npc_data)
+	print("[Main] spawn npc id='%s' name='%s' tile=%s sprite='%s'" % [
+		str(npc_data.get("id", "")),
+		str(npc_data.get("name", "")),
+		tile_position,
+		str(npc_data.get("sprite_sheet_file", "")),
+	])
 	var world_context := {
 		"map_tile_size": tile_context.get("map_tile_size", Vector2i.ZERO),
 		"blocked_tiles": tile_context.get("blocked_tiles", {}),

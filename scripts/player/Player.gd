@@ -60,6 +60,10 @@ func _setup_sprite_frames() -> void:
 	anim_sprite.play(_last_anim)
 
 func _physics_process(_delta: float) -> void:
+	if GameManager.ui_blocking_input:
+		velocity = Vector2.ZERO
+		move_and_slide()
+		return
 	var direction: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
 	var speed: float = SPEED_RUN if Input.is_action_pressed("run") else SPEED_WALK
 	velocity = direction * speed

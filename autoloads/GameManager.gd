@@ -22,6 +22,7 @@ var imported_scene_package: Dictionary = {}
 var imported_scene_root_dir: String = ""
 var imported_player_sprite_path: String = ""
 var imported_scene_context: Dictionary = {}
+var ui_blocking_input: bool = false
 
 func reset_runtime_imports(clear_files := false) -> void:
 	imported_scene_package.clear()
@@ -49,25 +50,30 @@ func get_player_sprite_path() -> String:
 	return imported_player_sprite_path if not imported_player_sprite_path.is_empty() else DEFAULT_PLAYER_SPRITE_PATH
 
 func import_scene_package_zip(zip_path: String) -> Error:
+	print("[GameManager] import_scene_package_zip path='%s'" % zip_path)
 	_remove_tree(SCENE_IMPORT_DIR)
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(SCENE_IMPORT_DIR))
 
 	var zip_reader: ZIPReader = ZIPReader.new()
 	var open_error: Error = zip_reader.open(zip_path)
 	if open_error != OK:
+		print("[GameManager] zip open failed err=%d" % open_error)
 		return open_error
 
 	var scene_json_internal_path: String = ""
-	for internal_path in zip_reader.get_files():
+	var zip_files: PackedStringArray = zip_reader.get_files()
+	print("[GameManager] zip file count=%d" % zip_files.size())
+	for internal_path in zip_files:
 		if internal_path.get_file() == "scene_package.json":
 			scene_json_internal_path = internal_path
 			break
 
 	if scene_json_internal_path.is_empty():
 		zip_reader.close()
+		print("[GameManager] scene_package.json missing in zip")
 		return ERR_FILE_NOT_FOUND
 
-	for internal_path in zip_reader.get_files():
+	for internal_path in zip_files:
 		if internal_path.ends_with("/"):
 			continue
 		var bytes: PackedByteArray = zip_reader.read_file(internal_path)
@@ -94,7 +100,9 @@ func import_scene_package_zip(zip_path: String) -> Error:
 	var scene_root_dir: String = scene_json_path.get_base_dir()
 	var load_error: Error = _apply_scene_package(parsed_data as Dictionary, scene_root_dir)
 	if load_error != OK:
+		print("[GameManager] apply scene package failed err=%d" % load_error)
 		return load_error
+	print("[GameManager] import complete root='%s'" % imported_scene_root_dir)
 	return OK
 
 func load_scene_package_file(scene_json_path: String) -> Error:
@@ -146,6 +154,7 @@ func load_texture(texture_path: String) -> Texture2D:
 	var image: Image = Image.new()
 	var error: Error = image.load(texture_path)
 	if error != OK:
+		print("[GameManager] load_texture FAILED path='%s' err=%d" % [texture_path, error])
 		return null
 
 	return ImageTexture.create_from_image(image)
@@ -241,15 +250,27 @@ func _definitions_by_id(package_data: Dictionary) -> Dictionary:
 	return definitions
 
 func _apply_scene_package(package_data: Dictionary, scene_root_dir: String) -> Error:
+	var characters_for_log: Dictionary = package_data.get("characters", {}) as Dictionary
+	var npcs_for_log: Array = characters_for_log.get("npcs", []) as Array
+	print("[GameManager] apply_scene_package root='%s' definitions=%d instances=%d npcs=%d" % [
+		scene_root_dir,
+		(package_data.get("definitions", []) as Array).size(),
+		(package_data.get("instances", []) as Array).size(),
+		npcs_for_log.size(),
+	])
 	if not package_data.has("background_image"):
+		print("[GameManager] package missing background_image")
 		return ERR_INVALID_DATA
 	if not package_data.has("definitions"):
+		print("[GameManager] package missing definitions")
 		return ERR_INVALID_DATA
 	if not package_data.has("instances"):
+		print("[GameManager] package missing instances")
 		return ERR_INVALID_DATA
 
 	var background_path: String = scene_root_dir.path_join(str(package_data.get("background_image", "")))
 	if not FileAccess.file_exists(background_path):
+		print("[GameManager] background missing path='%s'" % background_path)
 		return ERR_FILE_NOT_FOUND
 
 	for definition in package_data.get("definitions", []):
@@ -257,8 +278,10 @@ func _apply_scene_package(package_data: Dictionary, scene_root_dir: String) -> E
 			continue
 		var file_name: String = str(definition.get("file", ""))
 		if file_name.is_empty():
+			print("[GameManager] definition has empty file id='%s'" % str(definition.get("id", "")))
 			return ERR_INVALID_DATA
 		if not FileAccess.file_exists(scene_root_dir.path_join(file_name)):
+			print("[GameManager] definition file missing path='%s'" % scene_root_dir.path_join(file_name))
 			return ERR_FILE_NOT_FOUND
 
 	var characters: Dictionary = package_data.get("characters", {}) as Dictionary
@@ -267,6 +290,7 @@ func _apply_scene_package(package_data: Dictionary, scene_root_dir: String) -> E
 	if not main_sprite_file.is_empty():
 		var main_sprite_error: Error = _validate_character_sprite_file(scene_root_dir.path_join(main_sprite_file))
 		if main_sprite_error != OK:
+			print("[GameManager] main sprite invalid path='%s' err=%d" % [scene_root_dir.path_join(main_sprite_file), main_sprite_error])
 			return main_sprite_error
 
 	for npc in characters.get("npcs", []):
@@ -277,6 +301,11 @@ func _apply_scene_package(package_data: Dictionary, scene_root_dir: String) -> E
 			continue
 		var sprite_error: Error = _validate_character_sprite_file(scene_root_dir.path_join(sprite_file))
 		if sprite_error != OK:
+			print("[GameManager] npc sprite invalid id='%s' path='%s' err=%d" % [
+				str((npc as Dictionary).get("id", "")),
+				scene_root_dir.path_join(sprite_file),
+				sprite_error,
+			])
 			return sprite_error
 
 	imported_scene_package = package_data

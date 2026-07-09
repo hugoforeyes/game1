@@ -3,6 +3,7 @@ extends CharacterBody2D
 const SpeechBubble       := preload("res://scripts/npc/SpeechBubble.gd")
 const InteractionPrompt  := preload("res://scripts/npc/InteractionPrompt.gd")
 const ChatBoxScene       := preload("res://scenes/ui/ChatBox.tscn")
+const LoadingPopupScript := preload("res://scripts/ui/LoadingPopup.gd")
 const FPS := 8.0
 const BUBBLE_FULL_TILES  := 2.5
 const BUBBLE_FADE_TILES  := 4.0
@@ -56,6 +57,8 @@ var _bubble_showing: bool = false
 var _interaction_enabled: bool = false
 var _interaction_radius: float = 1.5
 var _in_interaction_range: bool = false
+var _loading_popup: Node = null
+var _awaited_npc_id: String = ""
 
 func setup(data: Dictionary, world_context: Dictionary) -> void:
 	npc_data = data
@@ -125,19 +128,26 @@ func _setup_interaction() -> void:
 	var items: Array[String] = []
 	if raw_opts is Array:
 		for opt in raw_opts:
-			items.append(str(opt))
+			var opt_str := str(opt)
+			items.append("Talk to %s" % npc_name if opt_str == "Talk" else opt_str)
 	if items.is_empty():
-		items = ["Talk"]
-	_prompt.setup_menu(npc_name, items)
+		items = ["Talk to %s" % npc_name]
+	_prompt.setup_menu("", items)
 	_prompt.track(_player, Vector2(0.0, 0.0))
 	_prompt.item_confirmed.connect(_on_interaction_item_confirmed)
 
 func _on_interaction_item_confirmed(item: String, _index: int) -> void:
-	if item == "Talk":
+	if item.begins_with("Talk"):
+		_prompt.hide_prompt()
+		if _bubble != null:
+			_bubble.target_alpha = 0.0
+			_bubble_showing = false
+		var bubble_line := ""
+		if not _bubble_lines.is_empty():
+			bubble_line = str(_bubble_lines.pick_random())
 		var chatbox: Node = ChatBoxScene.instantiate()
 		get_tree().root.add_child(chatbox)
-		chatbox.open(str(npc_data.get("name", "")), npc_data)
-		_prompt.hide_prompt()
+		chatbox.open(str(npc_data.get("name", "")), npc_data, str(npc_data.get("id", "")), bubble_line)
 
 func _update_interaction() -> void:
 	if not _interaction_enabled or _player == null or not is_instance_valid(_player):
@@ -217,9 +227,13 @@ func _setup_shadow() -> void:
 
 func _setup_sprite_frames() -> void:
 	var sprite_sheet_file: String = str(npc_data.get("sprite_sheet_file", ""))
-	var texture: Texture2D = GameManager.load_texture(GameManager.get_scene_asset_path(sprite_sheet_file))
+	var asset_path: String = GameManager.get_scene_asset_path(sprite_sheet_file)
+	print("[NPC] %s sprite_sheet_file='%s' asset_path='%s'" % [npc_data.get("id","?"), sprite_sheet_file, asset_path])
+	var texture: Texture2D = GameManager.load_texture(asset_path)
 	if texture == null:
+		print("[NPC] %s texture load FAILED" % npc_data.get("id","?"))
 		return
+	print("[NPC] %s texture OK size=%s" % [npc_data.get("id","?"), texture.get_size()])
 
 	var frames: SpriteFrames = SpriteFrames.new()
 	frames.remove_animation("default")

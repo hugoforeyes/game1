@@ -4,7 +4,7 @@ const MENU_DEFAULT_COLOR := Color(0.82, 0.73, 0.51, 0.55)
 const MENU_ACTIVE_COLOR := Color(0.96, 0.88, 0.50, 1.0)
 const PANEL_BG := Color(0.03, 0.02, 0.09, 0.93)
 const PANEL_BORDER := Color(0.78, 0.61, 0.24, 0.35)
-const NEW_GAME_SCENE_PACKAGE_URL := "http://127.0.0.1:5001/api/godot/runs/20260425_072136/chapters/1/scenes/zone_02/scene-package.zip"
+const NEW_GAME_SCENE_PACKAGE_URL := "http://127.0.0.1:5001/api/godot/runs/20260425_072136/chapters/1/scenes/zone_nested_01/scene-package.zip"
 const NEW_GAME_DOWNLOAD_PATH := "user://downloads/scene-package.zip"
 
 var scene_zip_path: String = ""
@@ -17,7 +17,7 @@ var is_loading_new_game: bool = false
 var flash_timer: float = 0.0
 var spinner_timer: float = 0.0
 var spinner_index: int = 0
-const SPINNER_FRAMES := ["◆ ◇ ◇ ◇", "◇ ◆ ◇ ◇", "◇ ◇ ◆ ◇", "◇ ◇ ◇ ◆"]
+const SPINNER_FRAMES := ["* . . .", ". * . .", ". . * .", ". . . *"]
 
 
 @onready var bg: TextureRect = $BackgroundImage
@@ -186,8 +186,8 @@ func _style_menu_button(button: Button) -> void:
 	var active: bool = button.has_focus()
 	button.modulate = MENU_ACTIVE_COLOR if active else MENU_DEFAULT_COLOR
 	button.position.x = 10.0 if active else 0.0
-	var cursor_label := button.get_node("Cursor") as Label
-	cursor_label.visible = active
+	var cursor: CanvasItem = button.get_node("Cursor") as CanvasItem
+	cursor.visible = active
 
 func _refresh_import_ui() -> void:
 	package_value.text = scene_zip_path
@@ -233,6 +233,7 @@ func _on_new_game_pressed() -> void:
 	if is_loading_new_game:
 		return
 
+	print("[StartScene] New Game pressed url='%s'" % NEW_GAME_SCENE_PACKAGE_URL)
 	is_loading_new_game = true
 	new_game_button.disabled = true
 	_show_loading("Connecting to server...")
@@ -240,22 +241,28 @@ func _on_new_game_pressed() -> void:
 	GameManager.reset_runtime_imports(true)
 	var download_error: Error = await _download_scene_package(NEW_GAME_SCENE_PACKAGE_URL, NEW_GAME_DOWNLOAD_PATH)
 	if download_error != OK:
+		print("[StartScene] download failed err=%d" % download_error)
 		is_loading_new_game = false
 		new_game_button.disabled = false
 		_hide_loading()
-		_show_flash("— DOWNLOAD FAILED —")
+		_show_flash("- DOWNLOAD FAILED -")
 		return
 
 	_set_loading_status("Loading scene...")
 
 	var import_error: Error = GameManager.import_scene_package_zip(NEW_GAME_DOWNLOAD_PATH)
 	if import_error != OK:
+		print("[StartScene] import failed err=%d" % import_error)
 		is_loading_new_game = false
 		new_game_button.disabled = false
 		_hide_loading()
-		_show_flash("— SCENE LOAD FAILED —")
+		_show_flash("- SCENE LOAD FAILED -")
 		return
 
+	_set_loading_status("Loading music...")
+	await MusicManager.load_and_play(GameManager.get_scene_context())
+
+	print("[StartScene] changing scene to world")
 	get_tree().change_scene_to_file(GameManager.WORLD_SCENE_PATH)
 
 func _show_loading(initial_status: String) -> void:
@@ -295,6 +302,7 @@ func _download_scene_package(url: String, output_path: String) -> Error:
 	var request_error: Error = request.request(url)
 	if request_error != OK:
 		request.queue_free()
+		print("[StartScene] request start failed err=%d" % request_error)
 		return request_error
 
 	var response: Array = await request.request_completed
@@ -303,6 +311,7 @@ func _download_scene_package(url: String, output_path: String) -> Error:
 	var result: int = int(response[0])
 	var response_code: int = int(response[1])
 	var body: PackedByteArray = response[3] as PackedByteArray
+	print("[StartScene] download result=%d http=%d bytes=%d" % [result, response_code, body.size()])
 	if result != HTTPRequest.RESULT_SUCCESS:
 		return ERR_CANT_CONNECT
 	if response_code < 200 or response_code >= 300:
@@ -319,7 +328,7 @@ func _download_scene_package(url: String, output_path: String) -> Error:
 	return OK
 
 func _on_continue_pressed() -> void:
-	_show_flash("— NO SAVE FOUND —")
+	_show_flash("- NO SAVE FOUND -")
 
 func _on_settings_pressed() -> void:
 	_open_settings()

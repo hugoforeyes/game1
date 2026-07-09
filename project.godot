@@ -23,6 +23,8 @@ config/icon="res://icon.svg"
 [autoload]
 
 GameManager="*res://autoloads/GameManager.gd"
+NPCConversationManager="*res://autoloads/NPCConversationManager.gd"
+MusicManager="*res://autoloads/MusicManager.gd"
 
 [display]
 
