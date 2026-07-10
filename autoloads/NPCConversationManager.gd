@@ -27,9 +27,31 @@ func _new_request_id() -> String:
 
 # ── pre-connect ───────────────────────────────────────────────────────────────
 
+<<<<<<< HEAD
 func _start_prewarm() -> void:
 	_prewarm_client = HTTPClient.new()
 	var err := _prewarm_client.connect_to_host(API_HOST, API_PORT)
+=======
+func _api_host() -> String:
+	if OS.has_feature("web"):
+		var host: Variant = JavaScriptBridge.eval("window.location.hostname", true)
+		if host is String and not str(host).is_empty():
+			return str(host)
+	return API_HOST
+
+func _api_port() -> int:
+	if OS.has_feature("web"):
+		var port: Variant = JavaScriptBridge.eval("window.location.port", true)
+		var port_text := str(port) if port != null else ""
+		if not port_text.is_empty():
+			return int(port_text)
+		return 80
+	return API_PORT
+
+func _start_prewarm() -> void:
+	_prewarm_client = HTTPClient.new()
+	var err := _prewarm_client.connect_to_host(_api_host(), _api_port())
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	if err != OK:
 		print("[NPC] Pre-connect failed: %d" % err)
 		_prewarm_client = null
@@ -137,7 +159,11 @@ func _do_stream(path: String, body: Dictionary, gen_id: int,
 	else:
 		print("[NPC] No pre-connect available, connecting fresh")
 		client = HTTPClient.new()
+<<<<<<< HEAD
 		var err := client.connect_to_host(API_HOST, API_PORT)
+=======
+		var err := client.connect_to_host(_api_host(), _api_port())
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 		if err != OK:
 			if gen_id == _gen_id:
 				on_error.call("connect_to_host failed: %d" % err)

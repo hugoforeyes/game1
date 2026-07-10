@@ -1,14 +1,14 @@
 extends CharacterBody2D
 
 const SpeechBubble       := preload("res://scripts/npc/SpeechBubble.gd")
-const InteractionPrompt  := preload("res://scripts/npc/InteractionPrompt.gd")
 const ChatBoxScene       := preload("res://scenes/ui/ChatBox.tscn")
 const LoadingPopupScript := preload("res://scripts/ui/LoadingPopup.gd")
 const FPS := 8.0
 const BUBBLE_FULL_TILES  := 2.5
 const BUBBLE_FADE_TILES  := 4.0
-const ARRIVE_DISTANCE := 2.0
-const STUCK_DISTANCE_EPSILON := 0.75
+const BUBBLE_FULL_SECONDS := 3.0
+const ARRIVE_DISTANCE := 4.0
+const STUCK_DISTANCE_EPSILON := 1.5
 const STUCK_TIME_LIMIT := 0.8
 const MAX_PATH_SEARCH_NODES := 240
 
@@ -26,6 +26,7 @@ enum State {
 var npc_data: Dictionary = {}
 var movement: Dictionary = {}
 var interaction: Dictionary = {}
+var actor_state: Dictionary = {}
 var map_tile_size := Vector2i.ZERO
 var blocked_tiles: Dictionary = {}
 var occupied_tiles: Dictionary = {}
@@ -49,25 +50,38 @@ var erratic_returning_to_anchor: bool = false
 var last_facing: String = "down"
 var _lighting_sys: Node = null
 var _bubble: Node2D = null
-var _prompt: Node2D = null
-var _prompt_layer: CanvasLayer = null
 var _player: Node2D = null
 var _bubble_lines: Array = []
+var _interaction_items: Array[String] = []
 var _bubble_showing: bool = false
+var _bubble_full_timer: float = 0.0
+var _bubble_cycle_expired: bool = false
 var _interaction_enabled: bool = false
 var _interaction_radius: float = 1.5
 var _in_interaction_range: bool = false
 var _loading_popup: Node = null
 var _awaited_npc_id: String = ""
+<<<<<<< HEAD
+=======
+var _quest_marker: Label = null
+var _default_collision_layer: int = 1
+var _default_collision_mask: int = 1
+var _default_modulate: Color = Color.WHITE
+var _default_sprite_modulate: Color = Color.WHITE
+var _default_sprite_rotation_degrees: float = 0.0
+var _default_shadow_visible: bool = true
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 func setup(data: Dictionary, world_context: Dictionary) -> void:
 	npc_data = data
-	movement = data.get("movement", {}) as Dictionary
-	interaction = data.get("interaction", {}) as Dictionary
+	# Packages may carry explicit nulls for these — guard the casts.
+	movement = data.get("movement") if data.get("movement") is Dictionary else {}
+	interaction = data.get("interaction") if data.get("interaction") is Dictionary else {}
 	map_tile_size = world_context.get("map_tile_size", Vector2i.ZERO) as Vector2i
 	blocked_tiles = (world_context.get("blocked_tiles", {}) as Dictionary).duplicate()
 	occupied_tiles = (world_context.get("occupied_tiles", {}) as Dictionary).duplicate()
 	tile_metadata = (world_context.get("tile_metadata", {}) as Dictionary).duplicate(true)
+	actor_state = (world_context.get("actor_state", {}) as Dictionary).duplicate(true) if world_context.get("actor_state") is Dictionary else {}
 	_player = world_context.get("player") as Node2D
 	current_tile = _read_tile_position(data)
 	anchor_tile = _read_tile_position(movement.get("anchor_tile", {}) as Dictionary)
@@ -76,24 +90,175 @@ func setup(data: Dictionary, world_context: Dictionary) -> void:
 	target_tile = current_tile
 	target_position = _tile_to_pixel_center(current_tile)
 	global_position = target_position
-	speed = max(float(movement.get("speed", speed)), 0.0)
+	speed = max(float(movement.get("speed", speed)), 0.0) * (float(GameManager.TILE_SIZE) / 36.0)
 	path_tiles = _read_path_tiles(movement.get("path_tiles", []))
 	_lighting_sys = get_tree().get_first_node_in_group("lighting")
 	_setup_shadow()
 	_setup_sprite_frames()
+	_capture_actor_defaults()
 	_start_behavior()
 	_setup_bubble()
 	_setup_interaction()
+	_setup_quest_marker()
+	apply_actor_state(actor_state)
+
+func _exit_tree() -> void:
+	WorldInteractionManager.clear_owner(self)
+
+func _setup_quest_marker() -> void:
+	_quest_marker = Label.new()
+	_quest_marker.text = "!"
+	_quest_marker.position = Vector2(-6, -68)
+	_quest_marker.add_theme_font_size_override("font_size", 26)
+	_quest_marker.add_theme_color_override("font_color", Color(1.0, 0.85, 0.3, 1.0))
+	_quest_marker.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	_quest_marker.add_theme_constant_override("shadow_offset_y", 1)
+	_quest_marker.visible = false
+	add_child(_quest_marker)
+	update_quest_marker()
+
+func update_quest_marker() -> void:
+	if _quest_marker == null:
+		return
+	var marker: String = QuestManager.marker_for_npc(str(npc_data.get("id", "")))
+	_quest_marker.text = marker
+	var should_show: bool = not marker.is_empty()
+	if should_show and not _quest_marker.visible:
+		_quest_marker.visible = true
+		var bounce := create_tween().set_loops()
+		bounce.tween_property(_quest_marker, "position:y", -74.0, 0.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		bounce.tween_property(_quest_marker, "position:y", -68.0, 0.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_quest_marker.set_meta("bounce", bounce)
+	elif not should_show and _quest_marker.visible:
+		_quest_marker.visible = false
+		var bounce: Variant = _quest_marker.get_meta("bounce") if _quest_marker.has_meta("bounce") else null
+		if bounce is Tween and (bounce as Tween).is_valid():
+			(bounce as Tween).kill()
+
+func apply_actor_state(state_data: Dictionary) -> void:
+	actor_state = state_data.duplicate(true)
+	var state_name := _actor_state_token(actor_state.get("state", ""))
+	var presentation := _actor_state_token(actor_state.get("presentation", ""))
+	if presentation.is_empty():
+		presentation = _default_presentation_for_actor_state(state_name)
+	if presentation in ["hidden", "despawn", "removed", "none"] \
+			or state_name in ["hidden", "despawned", "removed"]:
+		_apply_hidden_actor_state()
+	elif presentation == "corpse" or state_name == "dead":
+		_apply_corpse_actor_state()
+	elif presentation == "inactive" or state_name in ["inactive", "disabled"]:
+		_apply_inactive_actor_state()
+	else:
+		_apply_normal_actor_state()
+
+func _capture_actor_defaults() -> void:
+	_default_collision_layer = collision_layer
+	_default_collision_mask = collision_mask
+	_default_modulate = modulate
+	_default_sprite_modulate = anim_sprite.modulate
+	_default_sprite_rotation_degrees = anim_sprite.rotation_degrees
+	_default_shadow_visible = shadow.visible
+
+func _apply_normal_actor_state() -> void:
+	visible = true
+	set_physics_process(true)
+	velocity = Vector2.ZERO
+	modulate = _default_modulate
+	anim_sprite.visible = true
+	anim_sprite.rotation_degrees = _default_sprite_rotation_degrees
+	anim_sprite.modulate = _default_sprite_modulate
+	shadow.visible = _default_shadow_visible
+	_set_actor_collision_enabled(true)
+	_setup_interaction()
+	if _bubble != null:
+		_bubble.visible = true
+	update_quest_marker()
+	_start_behavior()
+
+func _apply_hidden_actor_state() -> void:
+	visible = false
+	velocity = Vector2.ZERO
+	set_physics_process(false)
+	_disable_actor_interaction()
+	_set_actor_collision_enabled(false)
+
+func _apply_corpse_actor_state() -> void:
+	visible = true
+	velocity = Vector2.ZERO
+	state = State.IDLE
+	path_tiles.clear()
+	active_path.clear()
+	set_physics_process(false)
+	_disable_actor_interaction()
+	_set_actor_collision_enabled(false)
+	anim_sprite.visible = true
+	anim_sprite.pause()
+	anim_sprite.rotation_degrees = 90.0
+	anim_sprite.modulate = Color(0.65, 0.65, 0.7, 0.9)
+	shadow.visible = false
+
+func _apply_inactive_actor_state() -> void:
+	visible = true
+	velocity = Vector2.ZERO
+	state = State.IDLE
+	path_tiles.clear()
+	active_path.clear()
+	set_physics_process(false)
+	_disable_actor_interaction()
+	_set_actor_collision_enabled(false)
+	anim_sprite.rotation_degrees = _default_sprite_rotation_degrees
+	anim_sprite.modulate = _default_sprite_modulate
+	shadow.visible = _default_shadow_visible
+
+func _disable_actor_interaction() -> void:
+	_interaction_enabled = false
+	_in_interaction_range = false
+	WorldInteractionManager.clear_owner(self)
+	if _bubble != null:
+		_bubble.target_alpha = 0.0
+		_bubble.visible = false
+	_bubble_showing = false
+	if _quest_marker != null:
+		_quest_marker.visible = false
+
+func _set_actor_collision_enabled(enabled: bool) -> void:
+	collision_layer = _default_collision_layer if enabled else 0
+	collision_mask = _default_collision_mask if enabled else 0
+	var collision_shape := get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if collision_shape != null:
+		collision_shape.disabled = not enabled
+
+func _default_presentation_for_actor_state(state_name: String) -> String:
+	match state_name:
+		"dead":
+			return "corpse"
+		"hidden", "removed", "despawned":
+			return "despawn"
+		"inactive", "disabled":
+			return "inactive"
+	return "normal"
+
+func _actor_state_token(value: Variant) -> String:
+	return str(value).strip_edges().to_lower().replace(" ", "_").replace("-", "_")
 
 func _setup_bubble() -> void:
-	_bubble_lines = (npc_data.get("interaction", {}) as Dictionary).get("lines", []) as Array
+	var lines: Variant = interaction.get("lines", [])
+	_bubble_lines = lines if lines is Array else []
 	if _bubble_lines.is_empty():
 		return
 	_bubble = SpeechBubble.new()
-	_bubble.position = Vector2(0.0, -24.0)
+	_bubble.position = Vector2(0.0, -48.0)
+	_bubble.scale = Vector2(2, 2)  # bubble art authored for 36px characters
 	add_child(_bubble)
 
 func _physics_process(delta: float) -> void:
+	if GameManager.ui_blocking_input:
+		# Frozen during chats, battles, and cutscenes; cutscenes may drive
+		# position and animation directly while this gate holds.
+		velocity = Vector2.ZERO
+		_update_shadow()
+		_suppress_bubble(true)
+		return
 	match state:
 		State.WAITING, State.BLOCKED:
 			wait_timer -= delta
@@ -109,20 +274,20 @@ func _physics_process(delta: float) -> void:
 
 	_update_animation()
 	_update_shadow()
-	_update_bubble_alpha()
 	_update_interaction()
+	_update_bubble_alpha(delta)
 
 func _setup_interaction() -> void:
-	var inter := npc_data.get("interaction", {}) as Dictionary
-	_interaction_enabled = bool(inter.get("enabled", false))
+	var inter: Dictionary = interaction
+	_interaction_items.clear()
+	# Quest participants — and any NPC that has a generated conversation tree —
+	# must always be approachable, whatever the package interaction flag says.
+	_interaction_enabled = bool(inter.get("enabled", false)) \
+		or QuestManager.is_quest_npc(str(npc_data.get("id", ""))) \
+		or _has_conversation_tree()
 	if not _interaction_enabled:
 		return
 	_interaction_radius = float(inter.get("proximity_radius_tiles", 1.5))
-	_prompt_layer = CanvasLayer.new()
-	_prompt_layer.layer = 128
-	add_child(_prompt_layer)
-	_prompt = InteractionPrompt.new()
-	_prompt_layer.add_child(_prompt)
 	var npc_name := str(npc_data.get("name", "NPC"))
 	var raw_opts: Variant = inter.get("options", [])
 	var items: Array[String] = []
@@ -132,6 +297,7 @@ func _setup_interaction() -> void:
 			items.append("Talk to %s" % npc_name if opt_str == "Talk" else opt_str)
 	if items.is_empty():
 		items = ["Talk to %s" % npc_name]
+<<<<<<< HEAD
 	_prompt.setup_menu("", items)
 	_prompt.track(_player, Vector2(0.0, 0.0))
 	_prompt.item_confirmed.connect(_on_interaction_item_confirmed)
@@ -142,29 +308,89 @@ func _on_interaction_item_confirmed(item: String, _index: int) -> void:
 		if _bubble != null:
 			_bubble.target_alpha = 0.0
 			_bubble_showing = false
+=======
+	_interaction_items = items
+
+func _has_conversation_tree() -> bool:
+	# True if this NPC has any authored dialogue: the two-layer world/story
+	# dialogue, or a legacy pre-merged conversation_tree.
+	return DialogueAssembler.has_dialogue(npc_data)
+
+func _on_interaction_item_confirmed(item: String, _index: int) -> void:
+	if item.begins_with("Talk"):
+		WorldInteractionManager.clear_owner(self)
+		if _bubble != null:
+			_bubble.target_alpha = 0.0
+			_bubble_showing = false
+			_bubble_full_timer = 0.0
+			_bubble_cycle_expired = false
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 		var bubble_line := ""
 		if not _bubble_lines.is_empty():
 			bubble_line = str(_bubble_lines.pick_random())
 		var chatbox: Node = ChatBoxScene.instantiate()
 		get_tree().root.add_child(chatbox)
+<<<<<<< HEAD
 		chatbox.open(str(npc_data.get("name", "")), npc_data, str(npc_data.get("id", "")), bubble_line)
+=======
+		if chatbox.has_method("stage_camera_for_conversation"):
+			chatbox.stage_camera_for_conversation(_player, self)
+		# Story-first select flow: assemble the active tree from the two dialogue
+		# layers (evergreen world ⊕ the story stage the player has unlocked).
+		# (Legacy free-chat is only used for old packages without a tree.)
+		var active_tree: Dictionary = DialogueAssembler.build_active_tree(npc_data)
+		if not active_tree.is_empty():
+			# Phase 1: the tree completes the "talk" objective when the player
+			# finishes the conversation (ChatBox fires notify_npc_talked at __end__),
+			# so the player must actually converse — not just bump the NPC.
+			chatbox.open_tree(str(npc_data.get("name", "")), npc_data, active_tree)
+		else:
+			chatbox.open(str(npc_data.get("name", "")), npc_data, str(npc_data.get("id", "")), bubble_line)
+			QuestManager.notify_npc_talked(str(npc_data.get("id", "")))
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 func _update_interaction() -> void:
 	if not _interaction_enabled or _player == null or not is_instance_valid(_player):
 		return
 	var dist_tiles := global_position.distance_to(_player.global_position) / GameManager.TILE_SIZE
 	var in_range   := dist_tiles <= _interaction_radius
-	if in_range and not _in_interaction_range:
+	var is_facing := _player_is_facing_this_npc()
+	if in_range and is_facing and not _interaction_items.is_empty():
+		WorldInteractionManager.submit_candidate(
+			self,
+			"npc",
+			_interaction_items[0],
+			0,
+			dist_tiles,
+			_player,
+			"_on_interaction_item_confirmed"
+		)
+
+	var is_active := WorldInteractionManager.is_active(self, "npc")
+	if is_active and not _in_interaction_range:
 		_in_interaction_range = true
 		state     = State.IDLE
 		velocity  = Vector2.ZERO
-		_prompt.show_prompt()
-	elif not in_range and _in_interaction_range:
+	elif not is_active and _in_interaction_range:
 		_in_interaction_range = false
 		state = State.CHOOSING_TARGET
-		_prompt.hide_prompt()
 	if _in_interaction_range:
 		_face_player()
+
+func _player_is_facing_this_npc() -> bool:
+	if _player == null or not is_instance_valid(_player):
+		return false
+	var to_npc := global_position - _player.global_position
+	if to_npc.length() <= 1.0:
+		return true
+	var facing := Vector2.ZERO
+	if _player.has_method("get_facing_vector"):
+		facing = _player.call("get_facing_vector") as Vector2
+	if facing == Vector2.ZERO:
+		facing = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	if facing == Vector2.ZERO:
+		return false
+	return facing.normalized().dot(to_npc.normalized()) >= 0.55
 
 func _face_player() -> void:
 	var diff := _player.global_position - global_position
@@ -173,27 +399,60 @@ func _face_player() -> void:
 	else:
 		last_facing = "down" if diff.y > 0.0 else "up"
 
-func _update_bubble_alpha() -> void:
+func _update_bubble_alpha(delta: float) -> void:
 	if _bubble == null:
 		return
 	if _player == null or not is_instance_valid(_player):
-		_bubble.target_alpha = 0.0
-		_bubble_showing = false
+		_reset_bubble_cycle()
 		return
 	var dist_tiles := global_position.distance_to(_player.global_position) / GameManager.TILE_SIZE
+	if dist_tiles >= BUBBLE_FADE_TILES:
+		_reset_bubble_cycle()
+		return
+	if GameManager.ui_blocking_input or WorldInteractionManager.is_prompt_active():
+		_suppress_bubble(true)
+		return
+	if _bubble_cycle_expired:
+		_bubble.target_alpha = 0.0
+		return
+
 	var alpha: float
 	if dist_tiles <= BUBBLE_FULL_TILES:
 		alpha = 1.0
-	elif dist_tiles >= BUBBLE_FADE_TILES:
-		alpha = 0.0
 	else:
 		alpha = 1.0 - (dist_tiles - BUBBLE_FULL_TILES) / (BUBBLE_FADE_TILES - BUBBLE_FULL_TILES)
 	if alpha > 0.0 and not _bubble_showing:
 		_bubble_showing = true
+		_bubble_full_timer = 0.0
 		_bubble.show_text(str(_bubble_lines.pick_random()))
-	elif alpha == 0.0:
-		_bubble_showing = false
+
+	if alpha >= 1.0 and _bubble.modulate.a >= 0.98:
+		_bubble_full_timer += delta
+		if _bubble_full_timer >= BUBBLE_FULL_SECONDS:
+			_bubble_cycle_expired = true
+			_bubble.target_alpha = 0.0
+			return
+	else:
+		_bubble_full_timer = 0.0
 	_bubble.target_alpha = alpha
+
+
+func _suppress_bubble(expire_current_cycle: bool = false) -> void:
+	if _bubble == null:
+		return
+	_bubble.target_alpha = 0.0
+	_bubble_full_timer = 0.0
+	if expire_current_cycle and _bubble_showing:
+		_bubble_cycle_expired = true
+
+
+func _reset_bubble_cycle() -> void:
+	if _bubble == null:
+		return
+	_bubble.target_alpha = 0.0
+	_bubble_showing = false
+	_bubble_full_timer = 0.0
+	_bubble_cycle_expired = false
 
 func _update_shadow() -> void:
 	if _lighting_sys == null or not is_instance_valid(_lighting_sys):
@@ -202,16 +461,16 @@ func _update_shadow() -> void:
 		return
 	var light_pos: Vector2 = _lighting_sys.get_dominant_light_pos(global_position)
 	if light_pos == Vector2.ZERO:
-		shadow.position = Vector2(0.0, 14.0)
+		shadow.position = Vector2(0.0, 28.0)
 		shadow.rotation = 0.0
 		shadow.modulate.a = 0.35
 		return
 	var to_char: Vector2 = global_position - light_pos
 	var dist: float = to_char.length()
 	var dir: Vector2 = to_char.normalized() if dist > 1.0 else Vector2(0.0, 1.0)
-	var tile_dist: float = dist / 36.0
-	var offset_px: float = clampf(tile_dist * 1.8, 2.0, 12.0)
-	shadow.position = Vector2(0.0, 14.0) + dir * offset_px
+	var tile_dist: float = dist / float(GameManager.TILE_SIZE)
+	var offset_px: float = clampf(tile_dist * 3.6, 4.0, 24.0)
+	shadow.position = Vector2(0.0, 28.0) + dir * offset_px
 	shadow.rotation = dir.angle()
 	shadow.modulate.a = clampf(0.65 - tile_dist * 0.04, 0.15, 0.60)
 
@@ -227,9 +486,21 @@ func _setup_shadow() -> void:
 
 func _setup_sprite_frames() -> void:
 	var sprite_sheet_file: String = str(npc_data.get("sprite_sheet_file", ""))
+<<<<<<< HEAD
 	var asset_path: String = GameManager.get_scene_asset_path(sprite_sheet_file)
 	print("[NPC] %s sprite_sheet_file='%s' asset_path='%s'" % [npc_data.get("id","?"), sprite_sheet_file, asset_path])
 	var texture: Texture2D = GameManager.load_texture(asset_path)
+=======
+	if sprite_sheet_file == "<null>":
+		sprite_sheet_file = ""
+	var texture: Texture2D = null
+	if not sprite_sheet_file.is_empty():
+		texture = GameManager.load_texture(GameManager.get_scene_asset_path(sprite_sheet_file))
+	if texture == null:
+		print("[NPC] %s texture missing, using fallback sheet" % npc_data.get("id","?"))
+		texture = GameManager.load_texture(GameManager.DEFAULT_PLAYER_SPRITE_PATH)
+		modulate = Color(0.78, 0.86, 1.0)
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	if texture == null:
 		print("[NPC] %s texture load FAILED" % npc_data.get("id","?"))
 		return

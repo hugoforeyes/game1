@@ -4,8 +4,11 @@ const MENU_DEFAULT_COLOR := Color(0.82, 0.73, 0.51, 0.55)
 const MENU_ACTIVE_COLOR := Color(0.96, 0.88, 0.50, 1.0)
 const PANEL_BG := Color(0.03, 0.02, 0.09, 0.93)
 const PANEL_BORDER := Color(0.78, 0.61, 0.24, 0.35)
+<<<<<<< HEAD
 const NEW_GAME_SCENE_PACKAGE_URL := "http://127.0.0.1:5001/api/godot/runs/20260425_072136/chapters/1/scenes/zone_nested_01/scene-package.zip"
 const NEW_GAME_DOWNLOAD_PATH := "user://downloads/scene-package.zip"
+=======
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 var scene_zip_path: String = ""
 var character_sprite_path: String = ""
@@ -47,6 +50,21 @@ const SPINNER_FRAMES := ["* . . .", ". * . .", ". . * .", ". . . *"]
 @onready var loading_spinner_label: Label = $LoadingOverlay/Center/Content/SpinnerLabel
 
 func _ready() -> void:
+	# Authored in a 270-tall design space, scaled 2x to the viewport. The design
+	# width follows the real viewport (512 at 1024x540) so the scene stays
+	# full-bleed on wider resolutions; anchored children adapt automatically.
+	set_anchors_preset(Control.PRESET_TOP_LEFT)
+	position = Vector2.ZERO
+	size = get_viewport_rect().size / 2.0
+	scale = Vector2(2, 2)
+	# The background art (480x270) bakes the menu banners into the painting and
+	# is drawn keep-aspect-COVERED. Mirror that exact mapping (scale + centered
+	# crop offset) so the clickable menu stays glued to its painted banners on
+	# any viewport aspect.
+	var art_scale := maxf(size.x / 480.0, size.y / 270.0)
+	var art_offset := (size - Vector2(480.0, 270.0) * art_scale) * 0.5
+	menu.position = art_offset + Vector2(187.0, 138.0) * art_scale
+	menu.scale = Vector2(art_scale, art_scale)
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	package_dialog.filters = PackedStringArray(["*.zip ; Zip archives"])
 	sprite_dialog.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp ; Image files"])
@@ -181,6 +199,8 @@ func _refresh_menu_state() -> void:
 	_style_menu_button(new_game_button)
 	_style_menu_button(continue_button)
 	_style_menu_button(settings_button)
+	# Continue is only meaningful when a saved run exists.
+	continue_button.disabled = not SaveManager.has_save()
 
 func _style_menu_button(button: Button) -> void:
 	var active: bool = button.has_focus()
@@ -213,6 +233,7 @@ func _open_importer() -> void:
 	scene_zip_path = ""
 	character_sprite_path = ""
 	GameManager.reset_runtime_imports(true)
+	GameManager.reset_combat_progress()
 	_refresh_import_ui()
 	_set_status("Choose a new scene zip and optional character sprite.")
 	importer_overlay.show()
@@ -233,11 +254,18 @@ func _on_new_game_pressed() -> void:
 	if is_loading_new_game:
 		return
 
+<<<<<<< HEAD
 	print("[StartScene] New Game pressed url='%s'" % NEW_GAME_SCENE_PACKAGE_URL)
+=======
+	print("[StartScene] New Game pressed — fetching world flow from server")
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	is_loading_new_game = true
 	new_game_button.disabled = true
-	_show_loading("Connecting to server...")
+	_show_loading("Connecting to story server...")
+	if not ChapterFlow.loading_status.is_connected(_on_flow_status):
+		ChapterFlow.loading_status.connect(_on_flow_status)
 
+<<<<<<< HEAD
 	GameManager.reset_runtime_imports(true)
 	var download_error: Error = await _download_scene_package(NEW_GAME_SCENE_PACKAGE_URL, NEW_GAME_DOWNLOAD_PATH)
 	if download_error != OK:
@@ -246,8 +274,19 @@ func _on_new_game_pressed() -> void:
 		new_game_button.disabled = false
 		_hide_loading()
 		_show_flash("- DOWNLOAD FAILED -")
+=======
+	var flow_error: Error = await ChapterFlow.start_new_game()
+	if flow_error != OK:
+		print("[StartScene] flow start failed err=%d" % flow_error)
+		is_loading_new_game = false
+		new_game_button.disabled = false
+		_hide_loading()
+		_show_flash("- COULD NOT REACH STORY SERVER -")
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 		return
+	# ChapterFlow has switched the scene (intro slides or world).
 
+<<<<<<< HEAD
 	_set_loading_status("Loading scene...")
 
 	var import_error: Error = GameManager.import_scene_package_zip(NEW_GAME_DOWNLOAD_PATH)
@@ -264,9 +303,14 @@ func _on_new_game_pressed() -> void:
 
 	print("[StartScene] changing scene to world")
 	get_tree().change_scene_to_file(GameManager.WORLD_SCENE_PATH)
+=======
+func _on_flow_status(message: String) -> void:
+	_set_loading_status(message)
+	loading_chapter_label.text = ChapterFlow.progress_label()
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 func _show_loading(initial_status: String) -> void:
-	loading_chapter_label.text = _parse_chapter_zone_label(NEW_GAME_SCENE_PACKAGE_URL)
+	loading_chapter_label.text = ""
 	loading_status_label.text = initial_status
 	spinner_index = 0
 	spinner_timer = 0.0
@@ -279,19 +323,8 @@ func _hide_loading() -> void:
 func _set_loading_status(message: String) -> void:
 	loading_status_label.text = message
 
-func _parse_chapter_zone_label(url: String) -> String:
-	var parts := url.split("/")
-	var chapter_str := ""
-	var zone_str := ""
-	for i in range(parts.size()):
-		if parts[i] == "chapters" and i + 1 < parts.size():
-			chapter_str = parts[i + 1]
-		if parts[i] == "scenes" and i + 1 < parts.size():
-			zone_str = parts[i + 1].replace("_", " ").to_upper()
-	if chapter_str.is_empty() or zone_str.is_empty():
-		return ""
-	return "CHAPTER %s  ·  %s" % [chapter_str, zone_str]
 
+<<<<<<< HEAD
 func _download_scene_package(url: String, output_path: String) -> Error:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(output_path.get_base_dir()))
 
@@ -329,6 +362,34 @@ func _download_scene_package(url: String, output_path: String) -> Error:
 
 func _on_continue_pressed() -> void:
 	_show_flash("- NO SAVE FOUND -")
+=======
+
+func _on_continue_pressed() -> void:
+	if is_loading_new_game:
+		return
+	if not SaveManager.has_save():
+		_show_flash("- NO SAVE FOUND -")
+		return
+
+	print("[StartScene] Continue pressed — resuming saved run")
+	is_loading_new_game = true
+	new_game_button.disabled = true
+	continue_button.disabled = true
+	_show_loading("Đang tải bản lưu...")
+	if not ChapterFlow.loading_status.is_connected(_on_flow_status):
+		ChapterFlow.loading_status.connect(_on_flow_status)
+
+	var flow_error: Error = await ChapterFlow.continue_saved_game()
+	if flow_error != OK:
+		print("[StartScene] continue failed err=%d" % flow_error)
+		is_loading_new_game = false
+		new_game_button.disabled = false
+		continue_button.disabled = false
+		_hide_loading()
+		_show_flash("- COULD NOT REACH STORY SERVER -")
+		return
+	# ChapterFlow has switched the scene to the saved zone.
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 func _on_settings_pressed() -> void:
 	_open_settings()
@@ -395,6 +456,7 @@ func _on_import_button_pressed() -> void:
 		return
 
 	GameManager.reset_runtime_imports(true)
+	GameManager.reset_combat_progress()
 	var import_error: Error = GameManager.import_scene_package_zip(scene_zip_path)
 	if import_error != OK:
 		_set_status("Could not import the scene zip: %s" % error_string(import_error), true)
@@ -410,6 +472,7 @@ func _on_import_button_pressed() -> void:
 
 func _on_use_builtin_pressed() -> void:
 	GameManager.reset_runtime_imports(true)
+	GameManager.reset_combat_progress()
 	get_tree().change_scene_to_file(GameManager.WORLD_SCENE_PATH)
 
 func _open_dialog(dialog: FileDialog) -> void:

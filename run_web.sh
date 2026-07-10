@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROJECT_DIR="/Users/dinhhuynh/Documents/GameV1"
+PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 EXPORT_DIR="$PROJECT_DIR/exports/web"
 GODOT_BIN="/Applications/Godot.app/Contents/MacOS/Godot"
 PORT="${1:-8000}"

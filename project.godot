@@ -23,16 +23,36 @@ config/icon="res://icon.svg"
 [autoload]
 
 GameManager="*res://autoloads/GameManager.gd"
+<<<<<<< HEAD
 NPCConversationManager="*res://autoloads/NPCConversationManager.gd"
 MusicManager="*res://autoloads/MusicManager.gd"
+=======
+SaveManager="*res://autoloads/SaveManager.gd"
+NPCConversationManager="*res://autoloads/NPCConversationManager.gd"
+MusicManager="*res://autoloads/MusicManager.gd"
+ChapterFlow="*res://autoloads/ChapterFlow.gd"
+QuestManager="*res://autoloads/QuestManager.gd"
+MinimapManager="*res://autoloads/MinimapManager.gd"
+InventoryManager="*res://autoloads/InventoryManager.gd"
+ObjectInteractionManager="*res://autoloads/ObjectInteractionManager.gd"
+WorldInteractionManager="*res://autoloads/WorldInteractionManager.gd"
+PartyManager="*res://autoloads/PartyManager.gd"
+NarrativeState="*res://autoloads/NarrativeState.gd"
+CutsceneDirector="*res://autoloads/CutsceneDirector.gd"
+>>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 [display]
 
-window/size/viewport_width=480
-window/size/viewport_height=270
-window/size/window_width_override=1280
-window/size/window_height_override=720
+window/size/viewport_width=1024
+window/size/viewport_height=576
+window/size/window_width_override=2048
+window/size/window_height_override=1152
 window/stretch/mode="canvas_items"
+window/stretch/scale_mode="integer"
+
+[gui]
+
+theme/custom_font="res://assets/fonts/BeVietnamPro-Regular.ttf"
 
 [editor_plugins]
 
