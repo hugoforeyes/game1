@@ -220,6 +220,7 @@ func handle_input(event: InputEvent) -> bool:
 		_index = (_index - 1 + _ids.size()) % _ids.size()
 		moved = true
 	if moved:
+		AudioManager.play("ui_move")
 		_highlight()
 	return moved
 
@@ -228,6 +229,7 @@ func _resolve_current() -> void:
 	if _resolving or _index < 0 or _index >= _ids.size():
 		return
 	_resolving = true
+	AudioManager.play("ui_select")
 	choice_picked.emit(_ids[_index])
 
 
@@ -236,6 +238,7 @@ func _on_card_gui_input(event: InputEvent, card_index: int) -> void:
 		return
 	if event is InputEventMouseMotion and _index != card_index:
 		_index = card_index
+		AudioManager.play("ui_move")
 		_highlight()
 	elif event is InputEventMouseButton:
 		var mouse_event := event as InputEventMouseButton

@@ -3,6 +3,8 @@ extends CharacterBody2D
 const SPEED_WALK := 288.0
 const SPEED_RUN  := 504.0
 const FPS := 8.0
+const STEP_INTERVAL_WALK := 0.34
+const STEP_INTERVAL_RUN  := 0.26
 
 @onready var camera: Camera2D = $Camera2D
 @onready var anim_sprite: AnimatedSprite2D = $AnimatedSprite2D
@@ -11,11 +13,20 @@ const FPS := 8.0
 var _last_anim: String = "walk_down"
 var _lighting_sys: Node = null
 var _facing_vector := Vector2.DOWN
+var _step_timer := 0.0
+var _foot_surface := "grass"
 
 func _ready() -> void:
 	_setup_shadow()
 	_setup_sprite_frames()
 	_lighting_sys = get_tree().get_first_node_in_group("lighting")
+	_foot_surface = _resolve_foot_surface()
+
+func _resolve_foot_surface() -> String:
+	# Interiors (nested zones) sound like wood floors; the open world is grass.
+	if ChapterFlow.active and bool(ChapterFlow.current_zone().get("is_nested", false)):
+		return "wood"
+	return "grass"
 
 func _setup_shadow() -> void:
 	var rx: float = 20.0  # bán kính ngang
@@ -60,17 +71,29 @@ func _setup_sprite_frames() -> void:
 	anim_sprite.sprite_frames = frames
 	anim_sprite.play(_last_anim)
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if GameManager.ui_blocking_input:
 		velocity = Vector2.ZERO
 		move_and_slide()
 		return
 	var direction: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
-	var speed: float = SPEED_RUN if Input.is_action_pressed("run") else SPEED_WALK
+	var running: bool = Input.is_action_pressed("run")
+	var speed: float = SPEED_RUN if running else SPEED_WALK
 	velocity = direction * speed
 	move_and_slide()
+	_update_footsteps(direction, running, delta)
 	_update_animation(direction)
 	_update_shadow()
+
+func _update_footsteps(direction: Vector2, running: bool, delta: float) -> void:
+	if direction == Vector2.ZERO or get_real_velocity().length_squared() < 100.0:
+		# Small lead-in so the first step of the next stride lands immediately.
+		_step_timer = 0.08
+		return
+	_step_timer -= delta
+	if _step_timer <= 0.0:
+		AudioManager.play_footstep(_foot_surface, running)
+		_step_timer = STEP_INTERVAL_RUN if running else STEP_INTERVAL_WALK
 
 func _update_shadow() -> void:
 	if _lighting_sys == null or not is_instance_valid(_lighting_sys):

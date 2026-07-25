@@ -13,6 +13,8 @@ const LiveActionDirectorScript := preload("res://scripts/world/LiveActionDirecto
 const PartyHudViewScript := preload("res://scripts/ui/PartyHudView.gd")
 const QuestCompassViewScript := preload("res://scripts/ui/QuestCompassView.gd")
 const HudShortcutsViewScript := preload("res://scripts/ui/HudShortcutsView.gd")
+const PauseMenuViewScript := preload("res://scripts/ui/PauseMenuView.gd")
+const CompanionHudViewScript := preload("res://scripts/ui/CompanionHudView.gd")
 const ZONE_TRANSITION_OVERLAY_NAME := "ZoneTransitionOverlay"
 const ZONE_TRANSITION_FADE_SECONDS := 0.35
 const ZONE_TRANSITION_CAMERA_SETTLE_FRAMES := 3
@@ -29,6 +31,7 @@ const ENTRY_SPAWN_INSET_TILES := 2
 var _player_spawn_tile := Vector2i.ZERO
 var _battle_active: bool = false
 var _zone_advancing: bool = false
+var _resumed_into_zone: bool = false  # true when this build restored a saved position
 var _zone_hostiles_cleared_notified: bool = false
 var _triggered_cutscene_active: bool = false
 var _pending_triggered_cutscenes: Array = []  # queued cutscene dicts waiting to play
@@ -36,6 +39,7 @@ var _cutscene_conversation_handoff_pending: bool = false
 
 func _ready() -> void:
 	add_to_group("narrative_playback_owner")
+	add_to_group("world_main")  # SaveManager reads the live player position from here
 	NPCConversationManager._start_prewarm()
 	_mount_party_hud()
 	_mount_quest_compass()
@@ -67,13 +71,20 @@ func _complete_imported_zone_entry() -> void:
 	# one behind the persistent black transition layer can leave two independent UI
 	# owners fighting over ui_blocking_input and makes a valid cutscene look frozen.
 	await _fade_in_pending_zone_transition()
-	_maybe_start_cutscene()
+	# A resume returns the player to their exact saved tile — never replay this
+	# zone's opening / zone_enter cutscene (they already saw it), which would
+	# prestage actors and yank the player off that tile.
+	var resumed := _resumed_into_zone
+	_resumed_into_zone = false
+	if not resumed:
+		_maybe_start_cutscene()
 	if not ChapterFlow.active:
 		return
 	var zone_id := str(GameManager.get_scene_context().get("zone_id", ""))
 	QuestManager.notify_zone_entered(zone_id)
 	PartyManager.notify_zone_entered(zone_id)
-	_try_trigger_cutscene("zone_enter")
+	if not resumed:
+		_try_trigger_cutscene("zone_enter")
 
 func _build_imported_world() -> void:
 	_clear_generated_content()
@@ -148,6 +159,10 @@ func _build_imported_world() -> void:
 			# completing the reach objective cannot create a missing/duplicate frame.
 			var world_zone_id := str(GameManager.get_scene_context().get("zone_id", ""))
 			if PartyManager.should_follow_in_zone(npc_id, world_zone_id):
+				# Their stationary NPC is skipped here, but keep the authored dict
+				# (it carries the dialogue trees) so the companion HUD can open a
+				# real conversation after they follow us into another zone.
+				PartyManager.cache_npc_data(npc_id, npc_data)
 				continue
 			var authored_tile := _read_tile_position(npc_data)
 			var resolved_tile := authored_tile
@@ -156,7 +171,11 @@ func _build_imported_world() -> void:
 			if resolved_tile != authored_tile:
 				print("[Main] adjusted occupied npc spawn id='%s': %s -> %s" % [npc_id, authored_tile, resolved_tile])
 				npc_data["position_tile"] = {"x": resolved_tile.x, "y": resolved_tile.y}
-				var movement: Dictionary = (npc_data.get("movement", {}) as Dictionary).duplicate(true)
+				# `movement` can be JSON null for a stationary NPC (npc_02 in ch1
+				# zone_01) — a blind cast to Dictionary there aborts the whole world
+				# build before the player even spawns. Treat non-dicts as empty.
+				var movement_raw: Variant = npc_data.get("movement", {})
+				var movement: Dictionary = (movement_raw as Dictionary).duplicate(true) if movement_raw is Dictionary else {}
 				var raw_anchor: Dictionary = movement.get("anchor_tile", {}) as Dictionary
 				var anchor := Vector2i(int(raw_anchor.get("x", 0)), int(raw_anchor.get("y", 0)))
 				if anchor == authored_tile:
@@ -188,6 +207,9 @@ func _build_imported_world() -> void:
 	)
 	_player_spawn_tile = spawn_tile
 	player.global_position = _tile_to_pixel_center(spawn_tile)
+	# Resuming a save: drop the player back on the exact tile they saved on
+	# (consumed once, gated on this zone's id) rather than the authored spawn.
+	_apply_pending_player_restore(tile_context)
 	player.z_index = 0
 	_apply_background_limits(background.texture)
 
@@ -230,6 +252,19 @@ func _mount_party_hud() -> void:
 	var hud: CanvasLayer = PartyHudViewScript.new()
 	hud.name = "PartyHud"
 	add_child(hud)
+	var pause_menu: CanvasLayer = PauseMenuViewScript.new()
+	pause_menu.name = "PauseMenu"
+	add_child(pause_menu)
+	pause_menu.setup(self)
+	# Talk buttons for whoever is travelling with the player, stacked directly
+	# above the pause/gear shortcut.
+	var companion_hud: CanvasLayer = CompanionHudViewScript.new()
+	companion_hud.name = "CompanionHud"
+	add_child(companion_hud)
+
+
+func is_battle_active() -> bool:
+	return _battle_active
 
 
 func _mount_quest_compass() -> void:
@@ -615,6 +650,57 @@ func _read_tile_position(data: Dictionary) -> Vector2i:
 
 	return Vector2i.ZERO
 
+# ── Save/resume: exact position ──────────────────────────────────────────────
+
+## Snapshot of where the player is standing right now, for SaveManager. Empty
+## when there is no player (a builtin/preview world). Facing is a compass string
+## so it round-trips through Player.face_direction on resume.
+func capture_player_state() -> Dictionary:
+	if player == null or not is_instance_valid(player):
+		return {}
+	return {
+		"zone_id": str(GameManager.get_scene_context().get("zone_id", "")),
+		"x": player.global_position.x,
+		"y": player.global_position.y,
+		"facing": _player_facing_string(),
+	}
+
+func _player_facing_string() -> String:
+	if player == null or not player.has_method("get_facing_vector"):
+		return "down"
+	var facing: Vector2 = player.get_facing_vector()
+	if absf(facing.x) >= absf(facing.y):
+		return "right" if facing.x > 0.0 else "left"
+	return "down" if facing.y > 0.0 else "up"
+
+## Consume GameManager's pending resume position for THIS zone (if any) and move
+## the player there, overriding the authored spawn tile. Defends against a saved
+## tile that reads as solid (never expected — it was a standing spot) by keeping
+## the already-computed safe spawn instead.
+func _apply_pending_player_restore(tile_context: Dictionary) -> void:
+	var zone_id := str(GameManager.get_scene_context().get("zone_id", ""))
+	var restore: Dictionary = GameManager.take_player_restore_for_zone(zone_id)
+	if restore.is_empty():
+		return
+	var saved_position := Vector2(
+		float(restore.get("x", player.global_position.x)),
+		float(restore.get("y", player.global_position.y)),
+	)
+	var saved_tile := Vector2i(
+		int(saved_position.x / GameManager.TILE_SIZE),
+		int(saved_position.y / GameManager.TILE_SIZE),
+	)
+	var blocked: Dictionary = tile_context.get("blocked_tiles", {}) as Dictionary
+	if blocked.has(_tile_key(saved_tile)):
+		return
+	player.global_position = saved_position
+	_player_spawn_tile = saved_tile
+	if player.has_method("face_direction"):
+		player.face_direction(str(restore.get("facing", "down")))
+	# Mark this as a resume so the entry cutscene does not replay and drag the
+	# player off the tile we just restored them to.
+	_resumed_into_zone = true
+
 # ── Scene-to-scene exits ────────────────────────────────────────────────────
 
 func _resolve_player_spawn_tile(package_data: Dictionary, tile_context: Dictionary) -> Vector2i:
@@ -704,6 +790,7 @@ func _spawn_scene_exit(tile: Vector2i, edge: String, leads_to: String, normalize
 func _on_scene_exit_requested(leads_to: String, edge: String, normalized: float) -> void:
 	if leads_to.is_empty() or _battle_active or _zone_advancing:
 		return
+	AudioManager.play("travel")
 	_use_scene_exit(leads_to, _opposite_edge(edge), normalized)
 
 func _spawn_interior_exit(tile: Vector2i, exit_data: Dictionary, label_text: String, footprint_rect: Rect2 = Rect2()) -> void:
@@ -718,6 +805,7 @@ func _spawn_interior_exit(tile: Vector2i, exit_data: Dictionary, label_text: Str
 func _on_interior_exit_requested(leads_to: String) -> void:
 	if leads_to.is_empty() or _battle_active or _zone_advancing:
 		return
+	AudioManager.play("door_open")
 	_use_scene_exit(leads_to, "")
 
 func _use_scene_exit(leads_to: String, arrival_edge: String, arrival_normalized: float = -1.0) -> void:
@@ -1284,6 +1372,9 @@ func _on_battle_requested(enemy: Node) -> void:
 		return
 	_battle_active = true
 	print("[Main] battle start enemy='%s'" % str((enemy.enemy_data as Dictionary).get("id", "?")))
+	# Encounter sting: blade drawn over a monster growl, under the boss track.
+	AudioManager.play("battle_unsheathe")
+	AudioManager.play("battle_growl")
 	MusicManager.play_boss(GameManager.get_scene_context())
 	var battle: CanvasLayer = BattleSceneScript.new()
 	add_child(battle)

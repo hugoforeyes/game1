@@ -159,10 +159,12 @@ func _build_ui() -> void:
 	_world_selection_player = AudioStreamPlayer.new()
 	_world_selection_player.name = "WorldSelectionPlayer"
 	_world_selection_player.stream = WORLD_SELECTION_SFX
+	_world_selection_player.bus = SettingsManager.SFX_BUS_NAME
 	add_child(_world_selection_player)
 	_teleport_player = AudioStreamPlayer.new()
 	_teleport_player.name = "TeleportPlayer"
 	_teleport_player.stream = TELEPORT_SFX
+	_teleport_player.bus = SettingsManager.SFX_BUS_NAME
 	add_child(_teleport_player)
 
 	var backdrop := ColorRect.new()
@@ -1182,6 +1184,7 @@ func _confirm_choice() -> void:
 func _play_gate_reveal_sfx() -> void:
 	var player := AudioStreamPlayer.new()
 	player.stream = GATE_REVEAL_SFX
+	player.bus = SettingsManager.SFX_BUS_NAME
 	add_child(player)
 	player.finished.connect(player.queue_free)
 	player.play()
@@ -1191,6 +1194,7 @@ func _play_world_confirmation() -> void:
 	var player := AudioStreamPlayer.new()
 	player.name = "WorldConfirmPlayer"
 	player.stream = WORLD_CONFIRM_SFX
+	player.bus = SettingsManager.SFX_BUS_NAME
 	get_tree().root.add_child(player)
 	_world_confirm_player = player
 	player.finished.connect(_on_world_confirmation_finished.bind(player))

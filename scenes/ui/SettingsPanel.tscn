@@ -38,14 +38,14 @@ mouse_filter = 0
 [node name="PanelRoot" type="Control" parent="."]
 layout_mode = 0
 offset_right = 860.0
-offset_bottom = 476.0
+offset_bottom = 558.0
 mouse_filter = 1
 
 [node name="PanelVisual" type="Control" parent="PanelRoot"]
 layout_mode = 0
 offset_right = 860.0
-offset_bottom = 476.0
-pivot_offset = Vector2(430, 238)
+offset_bottom = 558.0
+pivot_offset = Vector2(430, 279)
 mouse_filter = 1
 
 [node name="InnerShade" type="ColorRect" parent="PanelRoot/PanelVisual"]
@@ -53,7 +53,7 @@ layout_mode = 0
 offset_left = 24.0
 offset_top = 24.0
 offset_right = 836.0
-offset_bottom = 452.0
+offset_bottom = 534.0
 color = Color(0.012, 0.025, 0.065, 0.965)
 mouse_filter = 2
 
@@ -204,12 +204,120 @@ horizontal_alignment = 1
 vertical_alignment = 1
 mouse_filter = 2
 
-[node name="FullscreenRow" type="Control" parent="PanelRoot/PanelVisual"]
+[node name="SfxRow" type="Control" parent="PanelRoot/PanelVisual"]
 layout_mode = 0
 offset_left = 60.0
 offset_top = 206.0
 offset_right = 800.0
 offset_bottom = 274.0
+
+[node name="Idle" type="TextureRect" parent="PanelRoot/PanelVisual/SfxRow"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+texture = ExtResource("2_row_idle")
+expand_mode = 1
+mouse_filter = 2
+
+[node name="Focus" type="TextureRect" parent="PanelRoot/PanelVisual/SfxRow"]
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+texture = ExtResource("3_row_focus")
+expand_mode = 1
+mouse_filter = 2
+
+[node name="Label" type="Label" parent="PanelRoot/PanelVisual/SfxRow"]
+layout_mode = 0
+offset_left = 28.0
+offset_top = 12.0
+offset_right = 274.0
+offset_bottom = 56.0
+theme_override_colors/font_color = Color(0.91, 0.86, 0.72, 0.9)
+theme_override_fonts/font = ExtResource("9_body_font")
+theme_override_font_sizes/font_size = 20
+text = "SFX VOLUME"
+vertical_alignment = 1
+mouse_filter = 2
+
+[node name="SliderTrack" type="TextureRect" parent="PanelRoot/PanelVisual/SfxRow"]
+layout_mode = 0
+offset_left = 305.0
+offset_top = 24.0
+offset_right = 615.0
+offset_bottom = 44.0
+texture = ExtResource("11_slider_track")
+expand_mode = 1
+mouse_filter = 2
+
+[node name="SliderFillClip" type="Control" parent="PanelRoot/PanelVisual/SfxRow"]
+clip_contents = true
+layout_mode = 0
+offset_left = 305.0
+offset_top = 24.0
+offset_right = 584.0
+offset_bottom = 44.0
+mouse_filter = 2
+
+[node name="Fill" type="TextureRect" parent="PanelRoot/PanelVisual/SfxRow/SliderFillClip"]
+layout_mode = 0
+offset_right = 310.0
+offset_bottom = 20.0
+texture = ExtResource("12_slider_fill")
+expand_mode = 1
+mouse_filter = 2
+
+[node name="SliderKnob" type="TextureRect" parent="PanelRoot/PanelVisual/SfxRow"]
+layout_mode = 0
+offset_left = 565.0
+offset_top = 14.0
+offset_right = 603.0
+offset_bottom = 54.0
+texture = ExtResource("7_knob")
+expand_mode = 1
+stretch_mode = 6
+mouse_filter = 2
+
+[node name="Slider" type="HSlider" parent="PanelRoot/PanelVisual/SfxRow"]
+self_modulate = Color(1, 1, 1, 0)
+layout_mode = 0
+offset_left = 286.0
+offset_top = 12.0
+offset_right = 634.0
+offset_bottom = 56.0
+focus_mode = 2
+max_value = 100.0
+step = 5.0
+value = 90.0
+scrollable = false
+
+[node name="Value" type="Label" parent="PanelRoot/PanelVisual/SfxRow"]
+layout_mode = 0
+offset_left = 638.0
+offset_top = 12.0
+offset_right = 714.0
+offset_bottom = 56.0
+theme_override_colors/font_color = Color(0.99, 0.86, 0.55, 1)
+theme_override_fonts/font = ExtResource("10_bold_font")
+theme_override_font_sizes/font_size = 20
+text = "90%"
+horizontal_alignment = 1
+vertical_alignment = 1
+mouse_filter = 2
+
+[node name="FullscreenRow" type="Control" parent="PanelRoot/PanelVisual"]
+layout_mode = 0
+offset_left = 60.0
+offset_top = 288.0
+offset_right = 800.0
+offset_bottom = 356.0
 
 [node name="Idle" type="TextureRect" parent="PanelRoot/PanelVisual/FullscreenRow"]
 layout_mode = 1
@@ -292,9 +400,9 @@ mouse_filter = 2
 [node name="LanguageRow" type="Control" parent="PanelRoot/PanelVisual"]
 layout_mode = 0
 offset_left = 60.0
-offset_top = 288.0
+offset_top = 370.0
 offset_right = 800.0
-offset_bottom = 356.0
+offset_bottom = 438.0
 
 [node name="Idle" type="TextureRect" parent="PanelRoot/PanelVisual/LanguageRow"]
 layout_mode = 1
@@ -377,9 +485,9 @@ mouse_filter = 2
 [node name="BackFrame" type="TextureRect" parent="PanelRoot/PanelVisual"]
 layout_mode = 0
 offset_left = 318.0
-offset_top = 388.0
+offset_top = 470.0
 offset_right = 542.0
-offset_bottom = 444.0
+offset_bottom = 526.0
 texture = ExtResource("6_back")
 expand_mode = 1
 mouse_filter = 2
@@ -387,9 +495,9 @@ mouse_filter = 2
 [node name="BackButton" type="Button" parent="PanelRoot/PanelVisual"]
 layout_mode = 0
 offset_left = 318.0
-offset_top = 388.0
+offset_top = 470.0
 offset_right = 542.0
-offset_bottom = 444.0
+offset_bottom = 526.0
 focus_mode = 2
 theme_override_colors/font_color = Color(0.96, 0.9, 0.72, 1)
 theme_override_fonts/font = ExtResource("9_body_font")
@@ -399,9 +507,9 @@ flat = true
 [node name="BackText" type="Label" parent="PanelRoot/PanelVisual"]
 layout_mode = 0
 offset_left = 322.0
-offset_top = 398.0
+offset_top = 480.0
 offset_right = 478.0
-offset_bottom = 436.0
+offset_bottom = 518.0
 theme_override_colors/font_color = Color(0.96, 0.9, 0.72, 1)
 theme_override_fonts/font = ExtResource("9_body_font")
 theme_override_font_sizes/font_size = 18
@@ -413,18 +521,18 @@ mouse_filter = 2
 [node name="EscDivider" type="ColorRect" parent="PanelRoot/PanelVisual"]
 layout_mode = 0
 offset_left = 480.0
-offset_top = 398.0
+offset_top = 480.0
 offset_right = 482.0
-offset_bottom = 434.0
+offset_bottom = 516.0
 color = Color(0.72, 0.55, 0.25, 0.5)
 mouse_filter = 2
 
 [node name="EscHint" type="Label" parent="PanelRoot/PanelVisual"]
 layout_mode = 0
 offset_left = 484.0
-offset_top = 400.0
+offset_top = 482.0
 offset_right = 536.0
-offset_bottom = 434.0
+offset_bottom = 516.0
 theme_override_colors/font_color = Color(0.84, 0.75, 0.55, 0.82)
 theme_override_fonts/font = ExtResource("9_body_font")
 theme_override_font_sizes/font_size = 14

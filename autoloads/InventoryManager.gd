@@ -993,11 +993,14 @@ func _toggle_screen() -> void:
 		_screen_open = false
 		_screen_root.visible = false
 		GameManager.ui_blocking_input = false
+		AudioManager.play("ui_close")
 		return
 	if GameManager.ui_blocking_input:
 		return
 	_screen_open = true
 	GameManager.ui_blocking_input = true
+	AudioManager.play("pickup")
+	AudioManager.play("ui_open")
 	_selected = 0
 	_refresh_screen()
 	_screen_root.visible = true
@@ -1181,6 +1184,7 @@ func _open_item_detail_view() -> void:
 		_detail_view_text.scroll_to_line(0)
 	_detail_view_open = true
 	_detail_view_root.visible = true
+	AudioManager.play("book_place")
 
 
 func _scroll_detail_text(delta: float) -> void:
@@ -1202,6 +1206,8 @@ func _load_detail_image(item_id: String, url: String) -> void:
 
 
 func _close_item_detail_view() -> void:
+	if _detail_view_open:
+		AudioManager.play("ui_back")
 	_detail_view_open = false
 	_detail_view_current_item_id = ""
 	if _detail_view_root != null:
@@ -1252,6 +1258,7 @@ func _show_next_toast() -> void:
 		var toast = ItemPickupToastScript.new()
 		toast.setup(entry as Dictionary)
 		_toast_host.add_child(toast)
+		AudioManager.play("ui_chime")
 		await toast.play()
 		toast.queue_free()
 		_toast_busy = false
@@ -1315,6 +1322,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if keycode >= KEY_1 and keycode <= KEY_5:
 			var filter_index := int(keycode - KEY_1)
 			if filter_index >= 0 and filter_index < INV_FILTER_IDS.size():
+				AudioManager.play("ui_tab")
 				_set_filter(str(INV_FILTER_IDS[filter_index]))
 				get_viewport().set_input_as_handled()
 				return
@@ -1322,21 +1330,26 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_screen()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_accept"):
+		AudioManager.play("ui_select")
 		_activate_selected()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_right"):
 		_selected = mini(_selected + 1, _max_selectable_index())
+		AudioManager.play("ui_move")
 		_refresh_screen()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_left"):
 		_selected = maxi(_selected - 1, 0)
+		AudioManager.play("ui_move")
 		_refresh_screen()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_down"):
 		_selected = mini(_selected + INV_SLOT_COLUMNS, _max_selectable_index())
+		AudioManager.play("ui_move")
 		_refresh_screen()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_up"):
 		_selected = maxi(_selected - INV_SLOT_COLUMNS, 0)
+		AudioManager.play("ui_move")
 		_refresh_screen()
 		get_viewport().set_input_as_handled()

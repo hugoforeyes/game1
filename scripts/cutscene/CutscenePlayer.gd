@@ -980,6 +980,7 @@ func _sheet_frame(sheet: Texture2D) -> Texture2D:
 func _do_title(text: String, seconds: float) -> void:
 	if text.is_empty():
 		return
+	AudioManager.play("ui_sparkle", -4.0)
 	_title_label.text = text
 	var tween := create_tween()
 	tween.tween_property(_title_dim, "color:a", 0.7, 0.5)
@@ -1106,6 +1107,10 @@ func _do_attack(actor_id: String, target_id: String, style: String, seconds: flo
 
 	var sprite: AnimatedSprite2D = _actor_anim_sprite(actor)
 	_play_walk(sprite, _dir_name(direction))
+	if style in ["shoot", "cast"]:
+		AudioManager.play("battle_magic", -2.0)
+	else:
+		AudioManager.play("battle_swing", -2.0)
 	var original_position: Vector2 = actor.global_position
 	var original_scale: Vector2 = actor.scale
 	var duration: float = clampf(seconds, 0.25, 1.4)
@@ -1150,6 +1155,7 @@ func _do_hurt(actor_id: String, source_id: String, severity: String, seconds: fl
 		knockback *= 0.55
 	elif severity == "heavy":
 		knockback *= 1.55
+	AudioManager.play("battle_hurt", 1.0 if severity == "heavy" else -2.0)
 
 	var tween := create_tween()
 	tween.tween_property(actor, "global_position", original_position + away * knockback, duration * 0.25)\
@@ -1368,7 +1374,10 @@ func _do_say(action: Dictionary) -> void:
 		if _accept_pressed:
 			_accept_pressed = false
 			break
+		var previous_visible: int = _text_label.visible_characters
 		_text_label.visible_characters = mini(int(shown), text.length())
+		if _text_label.visible_characters > previous_visible:
+			AudioManager.play("ui_blip", -3.0)
 		await get_tree().process_frame
 	_text_label.reveal_finished()
 	if _skip:
@@ -1378,6 +1387,8 @@ func _do_say(action: Dictionary) -> void:
 	while not _accept_pressed and not _skip:
 		await get_tree().process_frame
 	_accept_pressed = false
+	if not _skip:
+		AudioManager.play("ui_move", -2.0)
 	_continue_marker.visible = false
 	_dialogue_root.visible = false
 
@@ -1408,6 +1419,7 @@ func _do_die(actor_id: String) -> void:
 	var actor: Node2D = _find_actor(actor_id)
 	if actor == null:
 		return
+	AudioManager.play("battle_die", -3.0)
 	var enemy_data: Variant = actor.get("enemy_data")
 	if enemy_data is Dictionary:
 		GameManager.mark_enemy_defeated(str((enemy_data as Dictionary).get("id", "")))

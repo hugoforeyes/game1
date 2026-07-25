@@ -79,11 +79,13 @@ func handle_input(event: InputEvent) -> bool:
 		KEY_LEFT, KEY_A:
 			_confirm_pending = false
 			_selected_index = maxi(0, _selected_index - 1)
+			AudioManager.play("ui_move")
 			_rebuild()
 			return true
 		KEY_RIGHT, KEY_D:
 			_confirm_pending = false
 			_selected_index = mini(_chapters.size() - 1, _selected_index + 1)
+			AudioManager.play("ui_move")
 			_rebuild()
 			return true
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
@@ -114,14 +116,17 @@ func _activate_selected() -> void:
 	var chapter_number := int(chapter.get("chapter_number", 0))
 	var state := _state_of(chapter_number)
 	if state == "locked":
+		AudioManager.play("ui_error")
 		return  # not reachable yet — cursor can rest here, but nothing to confirm
 	if state in ["current", "current_completed"]:
 		return  # already here — Esc/Tab closes the map, no travel needed
 	if not _confirm_pending:
 		_confirm_pending = true
+		AudioManager.play("ui_confirm")
 		_rebuild()
 		return
 	_confirm_pending = false
+	AudioManager.play("travel")
 	travel_requested.emit(chapter_number)
 
 

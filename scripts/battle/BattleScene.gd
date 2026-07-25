@@ -762,6 +762,7 @@ func _deal_raw_damage(actor: Dictionary, is_ally: bool, amount: int, color: Colo
 
 
 func _heal_raw(actor: Dictionary, is_ally: bool, amount: int) -> void :
+    AudioManager.play("battle_heal")
     if is_ally:
         _set_ally_hp(actor, _ally_hp(actor) + amount)
     else:
@@ -1630,6 +1631,7 @@ func _start_next_enemy_bark(key: String, generation: int) -> void:
     var foe: Dictionary = channel.get("foe", {}) as Dictionary
     channel["pending"] = pending
     channel["current"] = text
+    AudioManager.play("battle_growl", -6.0)
     var bubble := _spawn_enemy_bubble(foe, text)
     channel["active"] = bubble
     _enemy_bark_channels[key] = channel
@@ -2440,6 +2442,7 @@ func _spawn_damage_number(at: Vector2, text: String, color: Color, big: bool = f
 
 
 func _enemy_hit_react(foe: Dictionary, heavy: bool = false) -> void :
+    AudioManager.play("battle_hit_heavy" if heavy else "battle_hit")
     var ui: Dictionary = _foe_ui(foe)
     if ui.is_empty():
         return
@@ -2526,6 +2529,9 @@ func _hit_stop(duration: float = 0.09, dip: float = 0.12) -> void :
 ## blow screams.
 func _play_ally_hit_feedback(victim: Dictionary, damage: int, heavy: bool) -> void :
     var ratio: = clampf(float(damage) / maxf(float(victim.get("max_hp", 1)), 1.0), 0.0, 1.0)
+    AudioManager.play("battle_hurt", 1.5 if heavy else 0.0)
+    if heavy:
+        AudioManager.play("battle_hit_heavy", -2.0)
     _shake(7.0 if heavy else 4.0, 0.35 if heavy else 0.25)
     _pulse_damage_vignette(Color(0.9, 0.12, 0.1), clampf(0.28 + ratio * 1.7, 0.28, 0.8))
     if heavy or ratio >= 0.22:
@@ -2598,6 +2604,11 @@ func _announce_status_applied(actor: Dictionary, is_ally: bool, status_id: Strin
 ## regen sparkles — and party members breathe the color at the screen edge so a
 ## DoT on YOUR side is never missed.
 func _play_status_tick_fx(actor: Dictionary, is_ally: bool, status_id: String) -> void :
+    match status_id:
+        "poison":
+            AudioManager.play("battle_poison")
+        "burn":
+            AudioManager.play("battle_magic", -4.0)
     var color: Color = STATUS_FX_COLORS.get(status_id, COLOR_ACCENT)
     var at: = _actor_fx_center(actor, is_ally)
     _spawn_particles(at, color, 12, true)
@@ -3297,6 +3308,7 @@ func _probe_menu(ally: Dictionary) -> void :
 
 ## Shared ally→foe damage. Returns the damage actually dealt (0 on a miss).
 func _ally_attack(ally: Dictionary, foe: Dictionary, power: float, flavor: String, fx_color: Color = COLOR_ACCENT, ignore_defense: bool = false) -> int:
+    AudioManager.play("battle_swing")
     # Blind can make the whole swing whiff.
     var hit_chance: = _status_mult(ally, "hit_chance")
     if hit_chance < 1.0 and randf() > hit_chance:
@@ -3327,6 +3339,8 @@ func _ally_attack(ally: Dictionary, foe: Dictionary, power: float, flavor: Strin
 
     var hit_slash_scale: float = (1.5 if power > 1.2 else 1.25) \
         * ALLY_TO_FOE_FX_SCALE
+    if crit:
+        AudioManager.play("battle_slice")
     _spawn_slash(_foe_center(foe), fx_color, hit_slash_scale)
     _enemy_hit_react(foe, power >= 1.5 or crit)
     _spawn_particles(_foe_center(foe), fx_color if not exposed_now else COLOR_EXPOSED)
@@ -3357,6 +3371,7 @@ func _ally_attack(ally: Dictionary, foe: Dictionary, power: float, flavor: Strin
 
 
 func _handle_foe_death(foe: Dictionary) -> void :
+    AudioManager.play("battle_die")
     # The primary foe's final bark starts in real time as its dissolve begins; it
     # never delays death resolution or the player's transition to rewards.
     if _living_foes().is_empty() and not _foes.is_empty() and _foes[0] == foe:
@@ -3460,6 +3475,7 @@ func _foe_use_skill(foe: Dictionary, skill: Dictionary) -> void :
 ## The red pre-attack flash on the foe's portrait — the shared wind-up telegraph
 ## for legacy "heavy" skills and catalog skills flagged windup.
 func _play_foe_windup(foe: Dictionary) -> void :
+    AudioManager.play("battle_growl", -3.0)
     var ui: Dictionary = _foe_ui(foe)
     if ui.is_empty():
         return
@@ -3646,6 +3662,7 @@ func _foe_strike(foe: Dictionary, victim: Dictionary, power: float, flavor: Stri
     var final_damage: int = maxi(int(round(damage)), 1)
     final_damage = _absorb_with_shields(victim, final_damage)
 
+    AudioManager.play("battle_swing", -2.0)
     _enemy_lunge(foe)
     await get_tree().create_timer(0.14).timeout
     var heavy_hit: = power >= 1.5
@@ -3822,10 +3839,12 @@ func _flee_chance(ally: Dictionary) -> float:
 func _try_flee(ally: Dictionary) -> void :
     var chance := _flee_chance(ally)
     if randf() < chance:
+        AudioManager.play("travel")
         await _say("Your party slips away from the fight.")
         _finish("fled")
     else:
         flee_failed_count += 1
+        AudioManager.play("ui_error", -3.0)
         _shake(2.0, 0.2)
         if str(ally.get("kind", "")) == "player":
             await _say("You can't get away!")
@@ -3834,6 +3853,7 @@ func _try_flee(ally: Dictionary) -> void :
 
 
 func _spare_enemy(ally: Dictionary) -> void :
+    AudioManager.play("ui_sparkle")
     for line in _dialogue("spare"):
         if not _foes.is_empty():
             _enemy_say(_foes[0], str(line))
@@ -3852,6 +3872,7 @@ func _spare_enemy(ally: Dictionary) -> void :
 
 func _victory() -> void :
     _set_exposed_glow(false)
+    AudioManager.play_victory()
     _shake(3.0, 0.25)
 
     # player_victory was already queued as a real-time bark when the foe began to
@@ -3888,6 +3909,8 @@ func _victory() -> void :
         # Battle-log and XP updates are intentionally non-blocking. Hold only for
         # the banner's 0.45 s pop plus a short visual breath, then reveal loot.
         await get_tree().create_timer(VICTORY_REWARD_REVEAL_DELAY).timeout
+        # The reward view itself chimes (pickup + sparkle); coins lead it in.
+        AudioManager.play("coins")
         await _show_battle_item_rewards(item_rewards)
     _finish("victory")
 
@@ -4040,6 +4063,7 @@ func _grant_xp(xp: int, message: String) -> void :
     _refresh_all_panels()
     await _say(message)
     if levels > 0:
+        AudioManager.play("jingle_level_up")
         _spawn_particles(_actor_fx_center(_allies[0], true), COLOR_ACCENT, 28)
         _spawn_damage_number(_actor_fx_center(_allies[0], true) + Vector2(80, -50), "LEVEL UP!", COLOR_ACCENT, true)
         if not hero_card.is_empty():
@@ -4048,6 +4072,8 @@ func _grant_xp(xp: int, message: String) -> void :
             glow.tween_property(hero_card["root"], "modulate", Color.WHITE, 0.6)
         await _say("LEVEL UP! You are now level %d. You feel restored and stronger." % GameManager.player_level)
 
+    if not _companion_levelups.is_empty():
+        AudioManager.play("jingle_level_up", -4.0)
     for entry in _companion_levelups:
         var npc_id: String = str((entry as Dictionary).get("npc_id", ""))
         var comp_name: String = PartyManager.companion_name(npc_id) if PartyManager.has_method("companion_name") else npc_id
@@ -4123,6 +4149,7 @@ func _reset_escorts_for_retry() -> void:
 
 
 func _defeat() -> void :
+    AudioManager.play("jingle_defeat")
     var dark: = create_tween()
     dark.tween_property(_root, "modulate", Color(0.55, 0.5, 0.6), 1.2)
     for line in _dialogue("player_defeat"):
@@ -4287,6 +4314,10 @@ func _skill_fx_frames(skill_id: String) -> SpriteFrames:
 
 
 func _play_skill_fx(skill_id: String, at: Vector2, effect_scale: float = 1.5) -> void :
+    # Every cast — ally or foe, support or offense — carries a magic whoosh.
+    # The catalog cooldown keeps multi-hit / whole-party loops from stacking it.
+    if not skill_id.is_empty():
+        AudioManager.play("battle_magic")
     var frames: = _skill_fx_frames(skill_id)
     if frames == null:
         return
@@ -4780,21 +4811,25 @@ func _unhandled_input(event: InputEvent) -> void :
         match _ui_mode:
             UiMode.TARGET:
                 if _target_pos < _target_candidates.size():
+                    AudioManager.play("ui_select")
                     _target_picked.emit(_target_candidates[_target_pos])
                 get_viewport().set_input_as_handled()
         return
     if _ui_mode == UiMode.TARGET:
         if event.is_action_pressed("ui_cancel"):
+            AudioManager.play("ui_back")
             _target_picked.emit(-1)
             get_viewport().set_input_as_handled()
         elif event.is_action_pressed("ui_right") or event.is_action_pressed("ui_down"):
             if not _target_candidates.is_empty():
                 _target_pos = (_target_pos + 1) % _target_candidates.size()
+                AudioManager.play("ui_move")
                 _update_target_arrows()
             get_viewport().set_input_as_handled()
         elif event.is_action_pressed("ui_left") or event.is_action_pressed("ui_up"):
             if not _target_candidates.is_empty():
                 _target_pos = (_target_pos - 1 + _target_candidates.size()) % _target_candidates.size()
+                AudioManager.play("ui_move")
                 _update_target_arrows()
             get_viewport().set_input_as_handled()
         return

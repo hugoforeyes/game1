@@ -5,7 +5,7 @@ extends Control
 
 signal close_requested
 
-const PANEL_SIZE := Vector2(860.0, 476.0)
+const PANEL_SIZE := Vector2(860.0, 558.0)
 const SLIDER_TRACK_WIDTH := 310.0
 const SLIDER_KNOB_LEFT := 286.0
 const SLIDER_KNOB_TEXTURE := preload("res://assets/ui/settings_v1/slider_knob.png")
@@ -22,6 +22,12 @@ const PICK_SFX_COOLDOWN_MSEC := 75
 @onready var music_knob: TextureRect = $PanelRoot/PanelVisual/MusicRow/SliderKnob
 @onready var music_slider: HSlider = $PanelRoot/PanelVisual/MusicRow/Slider
 @onready var music_value: Label = $PanelRoot/PanelVisual/MusicRow/Value
+@onready var sfx_row: Control = $PanelRoot/PanelVisual/SfxRow
+@onready var sfx_label: Label = $PanelRoot/PanelVisual/SfxRow/Label
+@onready var sfx_fill_clip: Control = $PanelRoot/PanelVisual/SfxRow/SliderFillClip
+@onready var sfx_knob: TextureRect = $PanelRoot/PanelVisual/SfxRow/SliderKnob
+@onready var sfx_slider: HSlider = $PanelRoot/PanelVisual/SfxRow/Slider
+@onready var sfx_value: Label = $PanelRoot/PanelVisual/SfxRow/Value
 @onready var fullscreen_row: Control = $PanelRoot/PanelVisual/FullscreenRow
 @onready var fullscreen_label: Label = $PanelRoot/PanelVisual/FullscreenRow/Label
 @onready var windowed_button: Button = $PanelRoot/PanelVisual/FullscreenRow/Selector/WindowedButton
@@ -44,19 +50,24 @@ func _ready() -> void:
 	# Settings follows Journey/Inventory: native viewport geometry on an identity
 	# CanvasLayer, with linear sampling limited to its OpenAiExtension artwork.
 	panel_visual.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	# Both cue players sit on the SFX bus so dragging the SFX slider gives live
+	# volume feedback through the pick sound itself.
 	_pick_player = AudioStreamPlayer.new()
 	_pick_player.name = "SettingsPickPlayer"
 	_pick_player.stream = SETTINGS_PICK_SFX
+	_pick_player.bus = SettingsManager.SFX_BUS_NAME
 	add_child(_pick_player)
 	_back_player = AudioStreamPlayer.new()
 	_back_player.name = "SettingsBackPlayer"
 	_back_player.stream = MENU_CONFIRM_SFX
+	_back_player.bus = SettingsManager.SFX_BUS_NAME
 	add_child(_back_player)
 	_add_resolution_safe_frame()
 	_apply_control_styles()
 	_connect_controls()
 	resized.connect(_layout_panel)
 	SettingsManager.music_volume_changed.connect(_on_music_volume_changed)
+	SettingsManager.sfx_volume_changed.connect(_on_sfx_volume_changed)
 	SettingsManager.fullscreen_changed.connect(_on_fullscreen_changed)
 	SettingsManager.language_changed.connect(_on_language_changed)
 	_layout_panel()
@@ -124,6 +135,7 @@ func _apply_control_styles() -> void:
 	hit_knob.region = Rect2(0.0, 0.0, 38.0, 40.0)
 	for icon_name in ["grabber", "grabber_highlight", "grabber_disabled"]:
 		music_slider.add_theme_icon_override(icon_name, hit_knob)
+		sfx_slider.add_theme_icon_override(icon_name, hit_knob)
 	for button in [windowed_button, fullscreen_button, english_button, vietnamese_button]:
 		button.add_theme_stylebox_override("normal", _segment_style(false, false))
 		button.add_theme_stylebox_override("hover", _segment_style(false, true))
@@ -153,6 +165,7 @@ func _segment_style(selected: bool, highlighted: bool) -> StyleBoxFlat:
 
 func _connect_controls() -> void:
 	music_slider.value_changed.connect(_on_music_slider_changed)
+	sfx_slider.value_changed.connect(_on_sfx_slider_changed)
 	windowed_button.pressed.connect(_set_fullscreen_from_ui.bind(false))
 	fullscreen_button.pressed.connect(_set_fullscreen_from_ui.bind(true))
 	english_button.pressed.connect(_set_language_from_ui.bind("en"))
@@ -160,15 +173,17 @@ func _connect_controls() -> void:
 	back_button.pressed.connect(_close_from_ui)
 
 	music_slider.focus_entered.connect(func() -> void: _set_active_row(0))
-	windowed_button.focus_entered.connect(func() -> void: _set_active_row(1))
-	fullscreen_button.focus_entered.connect(func() -> void: _set_active_row(1))
-	english_button.focus_entered.connect(func() -> void: _set_active_row(2))
-	vietnamese_button.focus_entered.connect(func() -> void: _set_active_row(2))
-	back_button.focus_entered.connect(func() -> void: _set_active_row(3))
+	sfx_slider.focus_entered.connect(func() -> void: _set_active_row(1))
+	windowed_button.focus_entered.connect(func() -> void: _set_active_row(2))
+	fullscreen_button.focus_entered.connect(func() -> void: _set_active_row(2))
+	english_button.focus_entered.connect(func() -> void: _set_active_row(3))
+	vietnamese_button.focus_entered.connect(func() -> void: _set_active_row(3))
+	back_button.focus_entered.connect(func() -> void: _set_active_row(4))
 	music_row.mouse_entered.connect(func() -> void: _set_active_row(0))
-	fullscreen_row.mouse_entered.connect(func() -> void: _set_active_row(1))
-	language_row.mouse_entered.connect(func() -> void: _set_active_row(2))
-	back_button.mouse_entered.connect(func() -> void: _set_active_row(3))
+	sfx_row.mouse_entered.connect(func() -> void: _set_active_row(1))
+	fullscreen_row.mouse_entered.connect(func() -> void: _set_active_row(2))
+	language_row.mouse_entered.connect(func() -> void: _set_active_row(3))
+	back_button.mouse_entered.connect(func() -> void: _set_active_row(4))
 
 	windowed_button.focus_neighbor_right = windowed_button.get_path_to(fullscreen_button)
 	fullscreen_button.focus_neighbor_left = fullscreen_button.get_path_to(windowed_button)
@@ -182,9 +197,11 @@ func _connect_controls() -> void:
 func _update_focus_neighbors() -> void:
 	var display_target := fullscreen_button if SettingsManager.fullscreen_enabled else windowed_button
 	var language_target := vietnamese_button if SettingsManager.language == "vi" else english_button
-	music_slider.focus_neighbor_bottom = music_slider.get_path_to(display_target)
-	windowed_button.focus_neighbor_top = windowed_button.get_path_to(music_slider)
-	fullscreen_button.focus_neighbor_top = fullscreen_button.get_path_to(music_slider)
+	music_slider.focus_neighbor_bottom = music_slider.get_path_to(sfx_slider)
+	sfx_slider.focus_neighbor_top = sfx_slider.get_path_to(music_slider)
+	sfx_slider.focus_neighbor_bottom = sfx_slider.get_path_to(display_target)
+	windowed_button.focus_neighbor_top = windowed_button.get_path_to(sfx_slider)
+	fullscreen_button.focus_neighbor_top = fullscreen_button.get_path_to(sfx_slider)
 	windowed_button.focus_neighbor_bottom = windowed_button.get_path_to(language_target)
 	fullscreen_button.focus_neighbor_bottom = fullscreen_button.get_path_to(language_target)
 	english_button.focus_neighbor_top = english_button.get_path_to(display_target)
@@ -195,6 +212,7 @@ func _update_focus_neighbors() -> void:
 func _refresh_all() -> void:
 	_refresh_copy()
 	_on_music_volume_changed(SettingsManager.music_volume_percent)
+	_on_sfx_volume_changed(SettingsManager.sfx_volume_percent)
 	_on_fullscreen_changed(SettingsManager.fullscreen_enabled)
 	_refresh_language_state()
 
@@ -202,6 +220,7 @@ func _refresh_all() -> void:
 func _refresh_copy() -> void:
 	title_label.text = SettingsManager.text("settings.title")
 	music_label.text = SettingsManager.text("settings.music")
+	sfx_label.text = SettingsManager.text("settings.sfx")
 	fullscreen_label.text = SettingsManager.text("settings.fullscreen")
 	windowed_button.text = SettingsManager.text("settings.windowed")
 	fullscreen_button.text = SettingsManager.text("settings.fullscreen")
@@ -228,9 +247,10 @@ func _set_segment_selected(button: Button, selected: bool) -> void:
 func _set_active_row(index: int) -> void:
 	_active_row = index
 	music_row.get_node("Focus").visible = index == 0
-	fullscreen_row.get_node("Focus").visible = index == 1
-	language_row.get_node("Focus").visible = index == 2
-	back_frame.modulate = Color(1.28, 1.15, 0.78, 1.0) if index == 3 else Color.WHITE
+	sfx_row.get_node("Focus").visible = index == 1
+	fullscreen_row.get_node("Focus").visible = index == 2
+	language_row.get_node("Focus").visible = index == 3
+	back_frame.modulate = Color(1.28, 1.15, 0.78, 1.0) if index == 4 else Color.WHITE
 
 
 func _on_music_slider_changed(value: float) -> void:
@@ -238,6 +258,14 @@ func _on_music_slider_changed(value: float) -> void:
 	if percent == SettingsManager.music_volume_percent:
 		return
 	SettingsManager.set_music_volume_percent(percent)
+	_play_pick_sfx()
+
+
+func _on_sfx_slider_changed(value: float) -> void:
+	var percent := roundi(value)
+	if percent == SettingsManager.sfx_volume_percent:
+		return
+	SettingsManager.set_sfx_volume_percent(percent)
 	_play_pick_sfx()
 
 
@@ -280,6 +308,16 @@ func _on_music_volume_changed(percent: int) -> void:
 	music_fill_clip.size.x = visual_width
 	music_fill_clip.visible = visual_width > 0.0
 	music_knob.position.x = SLIDER_KNOB_LEFT + visual_width
+
+
+func _on_sfx_volume_changed(percent: int) -> void:
+	sfx_slider.set_value_no_signal(percent)
+	sfx_value.text = "%d%%" % percent
+	var progress := clampf(float(percent) / 100.0, 0.0, 1.0)
+	var visual_width := snappedf(progress * SLIDER_TRACK_WIDTH, 1.0)
+	sfx_fill_clip.size.x = visual_width
+	sfx_fill_clip.visible = visual_width > 0.0
+	sfx_knob.position.x = SLIDER_KNOB_LEFT + visual_width
 
 
 func _on_fullscreen_changed(enabled: bool) -> void:

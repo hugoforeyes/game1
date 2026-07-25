@@ -789,6 +789,8 @@ func reset_combat_progress() -> void:
 	collected_item_pickup_ids.clear()
 	ended_live_action_ids.clear()
 	completed_chapter_numbers.clear()
+	# A resume sets this AFTER the resets; a new game leaves it cleared.
+	pending_player_restore = {}
 
 # ── serialization (consumed by SaveManager) ────────────────────────────────────
 
@@ -840,6 +842,24 @@ var imported_scene_root_dir: String = ""
 var imported_player_sprite_path: String = ""
 var imported_scene_context: Dictionary = {}
 var ui_blocking_input: bool = false
+
+## Exact standing position + facing to drop the player back onto when resuming a
+## save ({zone_id, x, y, facing}). Consumed once, by the FIRST matching zone Main
+## builds after a continue — later zone transitions use normal spawn logic. Set
+## by SaveManager.apply_to_managers, cleared on a new game.
+var pending_player_restore: Dictionary = {}
+
+
+## Returns (and consumes) the saved player position iff it belongs to `zone_id`.
+## Empty when there is nothing pending or the save was in a different zone.
+func take_player_restore_for_zone(zone_id: String) -> Dictionary:
+	if pending_player_restore.is_empty():
+		return {}
+	if str(pending_player_restore.get("zone_id", "")) != zone_id:
+		return {}
+	var restore := pending_player_restore.duplicate(true)
+	pending_player_restore = {}
+	return restore
 
 ## Clear the imported SCENE only. Combat/progression is intentionally NOT reset here
 ## anymore — it must survive moving between zones ("lưu giữ các thông số xuyên suốt
@@ -1130,12 +1150,81 @@ func _apply_scene_package(package_data: Dictionary, scene_root_dir: String) -> E
 			])
 			return sprite_error
 
+	_apply_package_localization(package_data)
 	imported_scene_package = package_data
 	imported_scene_root_dir = scene_root_dir
 	imported_scene_context = package_data.get("scene_context", {}) as Dictionary
 	if not main_sprite_file.is_empty():
 		imported_player_sprite_path = scene_root_dir.path_join(main_sprite_file)
 	return OK
+
+
+## Rewrite the package's player-facing strings into the active UI language using
+## the BE-generated localization block: `strings` ({id: {vi, en}}) + `bindings`
+## ([{path: RFC-6901 JSON pointer, string_id}]). Packages are authored in the
+## source locale (vi), so this is a no-op there; switching the language while
+## in-game re-imports the zone package and lands back here.
+func _apply_package_localization(package_data: Dictionary) -> void:
+	var localization: Dictionary = package_data.get("localization", {}) as Dictionary
+	if localization.is_empty():
+		return
+	var target_locale := str(SettingsManager.language)
+	var source_locale := str(localization.get("source_locale", "vi"))
+	if target_locale == source_locale:
+		return
+	if not (localization.get("available_locales", []) as Array).has(target_locale):
+		return
+	var strings: Dictionary = localization.get("strings", {}) as Dictionary
+	var applied := 0
+	var missed := 0
+	for binding in localization.get("bindings", []) as Array:
+		if not (binding is Dictionary):
+			continue
+		var entry: Dictionary = strings.get(str((binding as Dictionary).get("string_id", "")), {}) as Dictionary
+		var translated := str(entry.get(target_locale, ""))
+		if translated.is_empty():
+			continue
+		if _set_by_json_pointer(package_data, str((binding as Dictionary).get("path", "")), translated):
+			applied += 1
+		else:
+			missed += 1
+	print("[GameManager] localization locale=%s applied=%d missed=%d" % [target_locale, applied, missed])
+
+
+## Set a string value at an RFC-6901 JSON pointer inside nested Dictionaries and
+## Arrays (Godot containers are references, so in-place mutation reaches the
+## package). Returns false when the path does not resolve — the BE binds paths
+## against the exact final package, so misses only mean schema drift.
+func _set_by_json_pointer(root: Dictionary, pointer: String, value: String) -> bool:
+	if not pointer.begins_with("/"):
+		return false
+	var tokens := pointer.substr(1).split("/")
+	var current: Variant = root
+	for index in range(tokens.size()):
+		var token := tokens[index].replace("~1", "/").replace("~0", "~")
+		var is_last := index == tokens.size() - 1
+		if current is Dictionary:
+			var dict := current as Dictionary
+			if not dict.has(token):
+				return false
+			if is_last:
+				dict[token] = value
+				return true
+			current = dict[token]
+		elif current is Array:
+			if not token.is_valid_int():
+				return false
+			var position := int(token)
+			var array := current as Array
+			if position < 0 or position >= array.size():
+				return false
+			if is_last:
+				array[position] = value
+				return true
+			current = array[position]
+		else:
+			return false
+	return false
 
 func _validate_character_sprite_file(sprite_path: String) -> Error:
 	if not FileAccess.file_exists(sprite_path):

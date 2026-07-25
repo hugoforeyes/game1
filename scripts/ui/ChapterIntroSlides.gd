@@ -497,8 +497,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _awaiting_continue:
 		_awaiting_continue = false
 		if slide_index + 1 < slides.size():
+			AudioManager.play("book_flip")
 			_play_slide(slide_index + 1)
 		else:
+			AudioManager.play("ui_confirm")
 			_finish()
 
 func _finish() -> void:

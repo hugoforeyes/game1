@@ -89,6 +89,8 @@ func present(payload: Dictionary, npc_name: String = "", npc_portrait: Texture2D
 	_npc_portrait = npc_portrait
 	GameManager.ui_blocking_input = true
 	AnnouncementCenter.conversation_active = true
+	# A moral crossroads opens on a low bell — the game's most solemn cue.
+	AudioManager.play("bell")
 	_build_shell()
 	_build_choice_phase()
 	_animate_in()
@@ -465,6 +467,7 @@ func _arm_confirm() -> void:
 		_close()
 		return
 	_phase = Phase.ARMED
+	AudioManager.play("ui_confirm")
 	_footer_parts(_footer, [
 		{"keys": ["Enter"], "text": "lần nữa — quyết định không thể đảo ngược"},
 		{"keys": ["Esc"], "text": "nghĩ lại"},
@@ -478,6 +481,7 @@ func _arm_confirm() -> void:
 
 func _disarm_confirm() -> void:
 	_phase = Phase.CHOICE
+	AudioManager.play("ui_back")
 	_footer_parts(_footer, [
 		{"keys": ["←", "→"], "text": "Chọn"},
 		{"keys": ["Enter"], "text": "Xác nhận"},
@@ -485,7 +489,10 @@ func _disarm_confirm() -> void:
 
 
 func _move_selection(delta: int) -> void:
+	var previous := _selected
 	_selected = clampi(_selected + delta, 0, maxi(_cards.size() - 1, 0))
+	if _selected != previous:
+		AudioManager.play("ui_move")
 	_apply_selection()
 
 
@@ -497,6 +504,9 @@ func _confirm_choice() -> void:
 		_close()
 		return
 	_phase = Phase.RESOLVING
+	# The irreversible strike: a second, harder bell over the confirm click.
+	AudioManager.play("bell", -2.0)
+	AudioManager.play("ui_select")
 	var option: Dictionary = _options[_selected] as Dictionary
 	var quest_id := str(_quest.get("id", ""))
 	var resolved := QuestManager.resolve_quest_choice(quest_id, str(option.get("id", "a")))

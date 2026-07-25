@@ -1135,6 +1135,8 @@ func _format_option_label(index: int) -> String:
 	return "%d.  %s%s" % [index + 1, mark, _options[index]]
 
 func _play_open_effect() -> void:
+	AudioManager.play("cloth", -3.0)
+	AudioManager.play("ui_open", -4.0)
 	var animated: Array[CanvasItem] = [
 		_screen_dim,
 		_panel,
@@ -1183,6 +1185,7 @@ func _show_choice_prompt(items: Array[String]) -> void:
 
 func _on_choice_prompt_confirmed(_item: String, index: int) -> void:
 	if _tree_mode:
+		AudioManager.play("ui_select")
 		_tree_select(index)
 
 func _position_choice_prompt() -> void:
@@ -1646,6 +1649,7 @@ func _apply_item_effect(eff: Dictionary, give: bool) -> void:
 func _confirm_option() -> void:
 	if _options.is_empty() or _selected_opt >= _options.size():
 		return
+	AudioManager.play("ui_select")
 	if _tree_mode:
 		_tree_select(_selected_opt)
 		return
@@ -1683,10 +1687,12 @@ func _input(event: InputEvent) -> void:
 	match event.keycode:
 		KEY_UP:
 			_selected_opt = (_selected_opt - 1 + _options.size()) % _options.size()
+			AudioManager.play("ui_move")
 			_update_option_highlight()
 			get_viewport().set_input_as_handled()
 		KEY_DOWN:
 			_selected_opt = (_selected_opt + 1) % _options.size()
+			AudioManager.play("ui_move")
 			_update_option_highlight()
 			get_viewport().set_input_as_handled()
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
@@ -1786,7 +1792,12 @@ func _process(delta: float) -> void:
 	if _dialogue_revealing and _dialogue_label != null:
 		_dialogue_visible_chars += delta * DIALOGUE_CHARS_PER_SECOND
 		var total_chars := _dialogue_label.text.length()
+		var previous_visible := _dialogue_label.visible_characters
 		_dialogue_label.visible_characters = mini(total_chars, int(floor(_dialogue_visible_chars)))
+		if _dialogue_label.visible_characters > previous_visible:
+			# Soft typewriter blip; AudioManager's cooldown paces it under the
+			# character rate so it murmurs instead of machine-gunning.
+			AudioManager.play("ui_blip")
 		if _dialogue_label.visible_characters >= total_chars:
 			_finish_dialogue_reveal()
 
@@ -1873,6 +1884,7 @@ func close(hand_off_ceremony: bool = false) -> void:
 	if _closing:
 		return
 	_closing = true
+	AudioManager.play("ui_close", -4.0)
 	_disconnect_quest_refresh()
 	NPCConversationManager.cancel_all()
 	_loading_label     = null

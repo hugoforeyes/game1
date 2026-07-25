@@ -473,11 +473,15 @@ func serialize_position() -> Dictionary:
 ## made in, restore the chapter/zone position + all progression and drop the player
 ## straight back into the saved zone (no intro). Falls back to a new game if there is
 ## no save or the saved world is no longer the latest one.
+## Resume a saved run. Returns OK on success (scene already changed to the saved
+## zone). On failure it returns an Error WITHOUT starting a new game, so the
+## caller (the Continue button) can surface a message and keep the menu — a
+## stale save must never silently drop the player into a brand-new random world.
 func continue_saved_game() -> Error:
 	var snapshot: Dictionary = SaveManager.peek()
 	var saved_flow: Dictionary = snapshot.get("flow", {}) as Dictionary
 	if snapshot.is_empty() or saved_flow.is_empty():
-		return await start_new_game()
+		return ERR_DOES_NOT_EXIST
 
 	loading_status.emit("Connecting to story server...")
 	# Resume the SAVED world directly (worlds are chosen per-run via the gacha,
@@ -490,12 +494,12 @@ func continue_saved_game() -> Error:
 	var response: Dictionary = await _http_get_json(flow_path)
 	if not bool(response.get("ok", false)) or (response.get("chapters", []) as Array).is_empty():
 		# The saved world no longer exists server-side — the save is stale.
-		print("[ChapterFlow] saved run not playable anymore; starting a new game")
-		return await start_new_game()
+		print("[ChapterFlow] saved run not playable anymore")
+		return ERR_UNAVAILABLE
 	flow = response
 	if saved_run_id != str(flow.get("run_id", "")):
-		print("[ChapterFlow] saved run mismatch; starting a new game")
-		return await start_new_game()
+		print("[ChapterFlow] saved run mismatch")
+		return ERR_UNAVAILABLE
 
 	active = true
 	GameManager.reset_runtime_imports(true)
@@ -513,7 +517,7 @@ func continue_saved_game() -> Error:
 	chapter_index = clampi(int(saved_flow.get("chapter_index", 0)), 0, maxi(chapters().size() - 1, 0))
 	var chapter: Dictionary = current_chapter()
 	if chapter.is_empty():
-		return await start_new_game()
+		return ERR_UNAVAILABLE
 	pending_intro = {}
 	pending_cutscene_actions = []
 	pending_play_opening = false

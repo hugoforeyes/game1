@@ -23,6 +23,7 @@ func _ready() -> void:
 # data: { name, role, portrait: Texture2D }
 func show_member(data: Dictionary) -> void:
 	_build(data)
+	AudioManager.play("ui_notify")
 	# entrance: drop in from above + fade + gentle overshoot
 	_root.modulate.a = 0.0
 	_card.position.y = CARD.position.y - 26.0

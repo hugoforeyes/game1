@@ -63,6 +63,8 @@ func open_object(object_id: String) -> void:
 		_close()
 		return
 	GameManager.ui_blocking_input = true
+	AudioManager.play("cloth")
+	AudioManager.play("ui_open", -3.0)
 	_object_name = str(_contract.get("name", ""))
 	_set_heading(_object_name, "KHÁM PHÁ")
 	_present_initial()
@@ -83,6 +85,8 @@ func open_item_announcement(items: Array, body_text: String = "") -> void:
 	_accept_after_ms = Time.get_ticks_msec() + 450
 	_stage = Stage.RESULT
 	_object_name = ""
+	AudioManager.play("pickup")
+	AudioManager.play("ui_sparkle")
 	_set_heading("VẬT PHẨM MỚI", "ĐÃ NHẬN ĐƯỢC")
 	_body.text = body_text if not body_text.is_empty() else "Đã thêm vào túi đồ của bạn."
 	_clear_reveal()
@@ -140,12 +144,16 @@ func _resolve() -> void:
 			_body.text = str(result.get("text", ""))
 			var granted: Array = result.get("granted", []) as Array
 			if not granted.is_empty():
+				AudioManager.play("pickup")
+				AudioManager.play("ui_sparkle")
 				_set_heading("VẬT PHẨM MỚI", "KHÁM PHÁ THÀNH CÔNG")
 				_reveal_items(granted)
 			else:
+				AudioManager.play("latch")
 				_set_heading(_object_name, "TƯƠNG TÁC HOÀN TẤT")
 			_set_action("Tiếp tục", true)
 		"locked":
+			AudioManager.play("ui_error", -3.0)
 			_body.text = str(result.get("text", ""))
 			_render_requirements(result.get("missing", []) as Array)
 			_set_action("Đóng", true)
@@ -634,6 +642,7 @@ func _close() -> void:
 	if _closing:
 		return
 	_closing = true
+	AudioManager.play("ui_close", -3.0)
 	if _sparkles != null:
 		_sparkles.emitting = false
 	var tween := create_tween()

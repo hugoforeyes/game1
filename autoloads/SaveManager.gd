@@ -98,6 +98,9 @@ func apply_to_managers(snapshot: Dictionary) -> void:
 		InventoryManager.apply_save(snapshot.get("inventory", {}) as Dictionary)
 	if snapshot.has("quests") and QuestManager.has_method("apply_save"):
 		QuestManager.apply_save(snapshot.get("quests", {}) as Dictionary)
+	# Hand the exact standing position to GameManager; the resumed zone's Main
+	# consumes it (once, gated on zone_id) instead of the authored spawn tile.
+	GameManager.pending_player_restore = (snapshot.get("player", {}) as Dictionary).duplicate(true)
 	_loading = false
 
 
@@ -121,4 +124,11 @@ func _build_snapshot() -> Dictionary:
 	var flow_node: Node = get_node_or_null("/root/ChapterFlow")
 	if flow_node != null and flow_node.has_method("serialize_position"):
 		snapshot["flow"] = flow_node.serialize_position()
+	# Exact standing position + facing, read from the live world scene so a resume
+	# drops the player back on the very tile they saved on (not the zone's spawn).
+	var world_main: Node = get_tree().get_first_node_in_group("world_main")
+	if world_main != null and world_main.has_method("capture_player_state"):
+		var player_state: Dictionary = world_main.capture_player_state()
+		if not player_state.is_empty():
+			snapshot["player"] = player_state
 	return snapshot

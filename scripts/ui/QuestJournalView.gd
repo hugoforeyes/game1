@@ -153,6 +153,7 @@ func handle_input(event: InputEvent) -> bool:
 	if event.is_action_pressed("ui_left") or event.is_action_pressed("ui_right"):
 		var direction := -1 if event.is_action_pressed("ui_left") else 1
 		category_index = posmod(category_index + direction, CATEGORY_IDS.size())
+		AudioManager.play("book_flip")
 		_rebuild_visible_indices()
 		_render()
 		return true
@@ -163,12 +164,14 @@ func handle_input(event: InputEvent) -> bool:
 				current_position = 0
 			var step := -1 if event.is_action_pressed("ui_up") else 1
 			selected_index = visible_indices[posmod(current_position + step, visible_indices.size())]
+			AudioManager.play("ui_move")
 			_render()
 		return true
 	if event.is_action_pressed("ui_accept"):
 		var selected := _selected_quest()
 		if not selected.is_empty() and str(_state_of(selected).get("state", "inactive")) != "completed":
 			tracked_quest_id = str(selected.get("id", ""))
+			AudioManager.play("ui_confirm")
 			track_requested.emit(tracked_quest_id)
 			_render()
 		return true

@@ -27,35 +27,44 @@ const COLOR_HINT := Color(0.86, 0.74, 0.48, 0.55)
 const COLOR_VERSION := Color(0.80, 0.68, 0.44, 0.38)
 
 var is_loading_new_game: bool = false
+var is_loading_continue: bool = false
 var flash_timer: float = 0.0
 var _time: float = 0.0
 var _entrance_done := false
+var _has_save := false
 
 var _bg: TextureRect
 var _title_glow: Label
 var _title_label: Label
 var _flourish: TextureRect
 var _menu_root: Control
+var continue_button: Button
 var new_game_button: Button
 var settings_button: Button
+var _continue_subtitle: Label
+var _menu_buttons: Array[Button] = []
 var _hint_label: Label
 var _version_label: Label
 var flash_label: Label
 var settings_overlay: SettingsPanel
 var _intro_fade: ColorRect
+var _loading_overlay: Control
+var _loading_label: Label
 var _menu_selection_player: AudioStreamPlayer
 var _focused_menu_button: Button
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_has_save = SaveManager.has_save()
 	_build_ui()
 	MusicManager.play_menu_music()
 	_refresh_localized_copy()
 	SettingsManager.language_changed.connect(_on_language_changed)
 	settings_overlay.close_requested.connect(_on_settings_panel_closed)
 	get_viewport().size_changed.connect(_layout)
-	new_game_button.grab_focus()
+	# A returning player lands on Continue; a fresh one on New Game.
+	_menu_buttons[0].grab_focus()
 	_refresh_menu_visuals(false)
 	_play_entrance()
 
@@ -113,21 +122,44 @@ func _build_ui() -> void:
 	_menu_root = Control.new()
 	_menu_root.mouse_filter = Control.MOUSE_FILTER_PASS
 	add_child(_menu_root)
+
+	# Continue is only offered when a save exists — it leads the menu then, so a
+	# returning player resumes with one press.
+	_menu_buttons.clear()
+	if _has_save:
+		continue_button = _make_menu_button()
+		continue_button.pressed.connect(_on_continue_pressed)
+		_menu_root.add_child(continue_button)
+		_menu_buttons.append(continue_button)
+
+		# A small subtitle under Continue previews what will be resumed.
+		_continue_subtitle = _make_caps_label(11, COLOR_HINT, 2)
+		_continue_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_menu_root.add_child(_continue_subtitle)
+
 	new_game_button = _make_menu_button()
 	new_game_button.pressed.connect(_on_new_game_pressed)
 	_menu_root.add_child(new_game_button)
+	_menu_buttons.append(new_game_button)
+
 	settings_button = _make_menu_button()
 	settings_button.pressed.connect(_on_settings_pressed)
 	_menu_root.add_child(settings_button)
-	# Two-item vertical menu: arrows wrap around both ways.
-	new_game_button.focus_neighbor_bottom = new_game_button.get_path_to(settings_button)
-	new_game_button.focus_neighbor_top = new_game_button.get_path_to(settings_button)
-	settings_button.focus_neighbor_bottom = settings_button.get_path_to(new_game_button)
-	settings_button.focus_neighbor_top = settings_button.get_path_to(new_game_button)
+	_menu_buttons.append(settings_button)
+
+	# Vertical menu: arrows wrap around both ways across all visible entries.
+	var count := _menu_buttons.size()
+	for i in range(count):
+		var button := _menu_buttons[i]
+		var next_button := _menu_buttons[(i + 1) % count]
+		var prev_button := _menu_buttons[(i - 1 + count) % count]
+		button.focus_neighbor_bottom = button.get_path_to(next_button)
+		button.focus_neighbor_top = button.get_path_to(prev_button)
 
 	_menu_selection_player = AudioStreamPlayer.new()
 	_menu_selection_player.name = "MenuSelectionPlayer"
 	_menu_selection_player.stream = MENU_SELECTION_SFX
+	_menu_selection_player.bus = SettingsManager.SFX_BUS_NAME
 	add_child(_menu_selection_player)
 
 	_hint_label = _make_caps_label(13, COLOR_HINT, 3)
@@ -156,7 +188,36 @@ func _build_ui() -> void:
 	_intro_fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_intro_fade)
 
+	_build_loading_overlay()
+
 	_layout()
+
+## Full-screen veil + status line shown while a save resumes (its network fetch
+## + world build can take a moment). Bound to ChapterFlow.loading_status.
+func _build_loading_overlay() -> void:
+	var loading_layer := CanvasLayer.new()
+	loading_layer.name = "LoadingLayer"
+	loading_layer.layer = 48
+	add_child(loading_layer)
+
+	_loading_overlay = Control.new()
+	_loading_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_loading_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_loading_overlay.visible = false
+	loading_layer.add_child(_loading_overlay)
+
+	var veil := ColorRect.new()
+	veil.color = Color(0.006, 0.006, 0.028, 0.92)
+	veil.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loading_overlay.add_child(veil)
+
+	_loading_label = UiKit.make_title("", 22, UiKit.COLOR_ACCENT)
+	_loading_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_loading_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_loading_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_loading_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loading_overlay.add_child(_loading_label)
 
 func _art(file_name: String) -> Texture2D:
 	var path := ART_DIR + file_name
@@ -334,16 +395,23 @@ func _layout() -> void:
 	_flourish.position = Vector2(cx - flourish_size.x * 0.5, vp.y * 0.295)
 	_flourish.pivot_offset = flourish_size * 0.5
 
-	_menu_root.position = Vector2(cx - BTN_SIZE.x * 0.5, vp.y * 0.535)
-	_menu_root.size = Vector2(BTN_SIZE.x, BTN_SIZE.y * 2.0 + BTN_GAP)
-	new_game_button.position = Vector2.ZERO
-	settings_button.position = Vector2(0, BTN_SIZE.y + BTN_GAP)
-	for button in [new_game_button, settings_button]:
+	var count := _menu_buttons.size()
+	var stack_height := BTN_SIZE.y * float(count) + BTN_GAP * float(maxi(count - 1, 0))
+	# Keep the stack visually centered on the same axis regardless of how many
+	# entries it has, so adding Continue doesn't shove the block off-balance.
+	_menu_root.position = Vector2(cx - BTN_SIZE.x * 0.5, vp.y * 0.60 - stack_height * 0.5)
+	_menu_root.size = Vector2(BTN_SIZE.x, stack_height)
+	for i in range(count):
+		var button := _menu_buttons[i]
+		button.position = Vector2(0, float(i) * (BTN_SIZE.y + BTN_GAP))
 		var soul_cursor := button.get_meta("cursor") as Control
 		soul_cursor.position = Vector2(
 			SOUL_CURSOR_OFFSET_X,
 			(BTN_SIZE.y - SOUL_CURSOR_SIZE) * 0.5,
 		)
+	if _continue_subtitle != null and continue_button != null:
+		_continue_subtitle.size = Vector2(BTN_SIZE.x, 16)
+		_continue_subtitle.position = Vector2(0, continue_button.position.y + BTN_SIZE.y - 2.0)
 
 	_hint_label.size = Vector2(vp.x, 20)
 	_hint_label.position = Vector2(0, vp.y - 36)
@@ -364,7 +432,7 @@ func _process(delta: float) -> void:
 		_hint_label.modulate.a = 0.62 + 0.38 * (sin(_time * 2.1) * 0.5 + 0.5)
 
 	var focused := get_viewport().gui_get_focus_owner()
-	if focused is Button and (focused == new_game_button or focused == settings_button):
+	if focused is Button and _menu_buttons.has(focused):
 		var soul_cursor := focused.get_meta("cursor") as Control
 		soul_cursor.position.x = SOUL_CURSOR_OFFSET_X + sin(_time * 4.2) * 3.5
 		soul_cursor.modulate.a = 0.82 + 0.18 * sin(_time * 5.0)
@@ -384,15 +452,19 @@ func _play_entrance() -> void:
 	fade.tween_property(_intro_fade, "color:a", 0.0, 1.0).set_trans(Tween.TRANS_SINE)
 	fade.tween_callback(_intro_fade.hide)
 
-	for setup in [
+	var entrance_setups := [
 		[_title_label, 0.35, Vector2(0, -16)],
 		[_title_glow, 0.35, Vector2(0, -16)],
 		[_flourish, 0.6, Vector2.ZERO],
-		[new_game_button, 0.85, Vector2(0, 20)],
-		[settings_button, 1.0, Vector2(0, 20)],
-		[_hint_label, 1.35, Vector2.ZERO],
-		[_version_label, 1.35, Vector2.ZERO],
-	]:
+	]
+	# Menu buttons rise in order, each staggered slightly after the last.
+	for i in range(_menu_buttons.size()):
+		entrance_setups.append([_menu_buttons[i], 0.85 + 0.15 * float(i), Vector2(0, 20)])
+	if _continue_subtitle != null:
+		entrance_setups.append([_continue_subtitle, 0.95, Vector2(0, 20)])
+	entrance_setups.append([_hint_label, 1.35, Vector2.ZERO])
+	entrance_setups.append([_version_label, 1.35, Vector2.ZERO])
+	for setup in entrance_setups:
 		var node := setup[0] as Control
 		var delay := setup[1] as float
 		var offset := setup[2] as Vector2
@@ -424,7 +496,7 @@ func _on_menu_button_focused(button: Button) -> void:
 	_refresh_menu_visuals(true)
 
 func _refresh_menu_visuals(animated: bool = true) -> void:
-	for button in [new_game_button, settings_button]:
+	for button in _menu_buttons:
 		var active: bool = button.has_focus()
 		var tex_selected := button.get_meta("tex_selected") as TextureRect
 		var label := button.get_meta("label") as Label
@@ -448,6 +520,7 @@ func _play_menu_confirmation() -> void:
 	var player := AudioStreamPlayer.new()
 	player.name = "MenuConfirmPlayer"
 	player.stream = MENU_CONFIRM_SFX
+	player.bus = SettingsManager.SFX_BUS_NAME
 	get_tree().root.add_child(player)
 	player.finished.connect(player.queue_free)
 	player.play()
@@ -459,8 +532,44 @@ func _unhandled_input(event: InputEvent) -> void:
 
 # ── Actions ───────────────────────────────────────────────────────────────────
 
+func _on_continue_pressed() -> void:
+	if is_loading_new_game or is_loading_continue:
+		return
+	is_loading_continue = true
+	_play_menu_confirmation()
+	_show_loading_overlay(SettingsManager.text("menu.loading_save"))
+	# Stream the resume's progress into the overlay's status line.
+	if not ChapterFlow.loading_status.is_connected(_on_continue_loading_status):
+		ChapterFlow.loading_status.connect(_on_continue_loading_status)
+	var result: Error = await ChapterFlow.continue_saved_game()
+	if result == OK:
+		return  # continue_saved_game already swapped in the saved zone's Main scene
+	# Resume failed (stale/unreachable save) — recover to the menu with a message.
+	if ChapterFlow.loading_status.is_connected(_on_continue_loading_status):
+		ChapterFlow.loading_status.disconnect(_on_continue_loading_status)
+	_hide_loading_overlay()
+	is_loading_continue = false
+	_show_flash(SettingsManager.text("menu.continue_failed"))
+
+func _on_continue_loading_status(message: String) -> void:
+	if _loading_label != null:
+		_loading_label.text = message
+
+func _show_loading_overlay(message: String) -> void:
+	if _loading_overlay == null:
+		return
+	_loading_label.text = message
+	_loading_overlay.visible = true
+	_loading_overlay.modulate.a = 0.0
+	var tween := create_tween()
+	tween.tween_property(_loading_overlay, "modulate:a", 1.0, 0.25)
+
+func _hide_loading_overlay() -> void:
+	if _loading_overlay != null:
+		_loading_overlay.visible = false
+
 func _on_new_game_pressed() -> void:
-	if is_loading_new_game:
+	if is_loading_new_game or is_loading_continue:
 		return
 	_play_menu_confirmation()
 	# The world-gacha (reincarnation) scene owns the whole new-game flow now:
@@ -470,7 +579,7 @@ func _on_new_game_pressed() -> void:
 	get_tree().change_scene_to_file("res://scenes/ui/WorldGachaScene.tscn")
 
 func _on_settings_pressed() -> void:
-	if is_loading_new_game:
+	if is_loading_new_game or is_loading_continue:
 		return
 	_play_menu_confirmation()
 	settings_overlay.open_panel()
@@ -486,10 +595,31 @@ func _show_flash(message: String) -> void:
 # ── Localization ─────────────────────────────────────────────────────────────
 
 func _refresh_localized_copy() -> void:
+	if continue_button != null:
+		(continue_button.get_meta("label") as Label).text = SettingsManager.text("menu.continue")
+	if _continue_subtitle != null:
+		_continue_subtitle.text = _continue_subtitle_text()
 	(new_game_button.get_meta("label") as Label).text = SettingsManager.text("menu.new_game")
 	(settings_button.get_meta("label") as Label).text = SettingsManager.text("menu.settings")
 	_hint_label.text = SettingsManager.text("menu.hint")
 	_version_label.text = VERSION_TEXT
+
+
+## Human-readable preview of the pending resume — chapter + when it was saved.
+func _continue_subtitle_text() -> String:
+	var snapshot: Dictionary = SaveManager.peek()
+	if snapshot.is_empty():
+		return ""
+	var parts: Array[String] = []
+	var flow_data: Dictionary = snapshot.get("flow", {}) as Dictionary
+	var chapter_num := int(flow_data.get("chapter_number", 0))
+	if chapter_num > 0:
+		parts.append("%s %d" % [SettingsManager.text("menu.chapter_label"), chapter_num])
+	var saved_at := str(snapshot.get("saved_at", ""))
+	if saved_at.length() >= 16:
+		# "2026-07-23T14:05:33" -> "2026-07-23 14:05"
+		parts.append(saved_at.substr(0, 16).replace("T", " "))
+	return "  ·  ".join(parts)
 
 func _on_language_changed(_locale: String) -> void:
 	_refresh_localized_copy()

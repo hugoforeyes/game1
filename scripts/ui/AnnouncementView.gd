@@ -90,9 +90,27 @@ func present(payload: Dictionary) -> void:
 	var kind := str(payload.get("kind", "new_quest"))
 	if kind == "hint":
 		_accent = UiKit.COLOR_CYAN
+	_play_ceremony_sfx(kind)
 	_build(kind, payload)
 	_animate_in()
 	get_tree().create_timer(INPUT_GRACE).timeout.connect(func() -> void: _can_dismiss = true)
+
+
+## Each ceremony kind opens on its own signature stinger.
+func _play_ceremony_sfx(kind: String) -> void:
+	match kind:
+		"new_quest":
+			AudioManager.play("jingle_quest_new")
+			AudioManager.play("ui_sparkle", -4.0)
+		"objective":
+			AudioManager.play("jingle_objective")
+		"quest_complete":
+			AudioManager.play("jingle_quest_complete")
+			AudioManager.play("ui_sparkle", -4.0)
+		"hint":
+			AudioManager.play("ui_hint")
+		_:  # companion / escort joins
+			AudioManager.play("jingle_companion")
 
 
 # ── content ─────────────────────────────────────────────────────────────────────

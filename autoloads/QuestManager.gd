@@ -1352,6 +1352,7 @@ func _show_next_toast() -> void:
 	panel.scale = Vector2(0.96, 0.96)
 	panel.modulate.a = 0.0
 	_toast_host.add_child(panel)
+	AudioManager.play("ui_hint")
 	panel.animate_effects()
 
 	var tween := create_tween()
@@ -1426,11 +1427,13 @@ func _toggle_journal() -> void:
 		_journal_open = false
 		_journal_root.visible = false
 		GameManager.ui_blocking_input = false
+		AudioManager.play("book_close")
 		return
 	if GameManager.ui_blocking_input or _choice_open:
 		return
 	_journal_open = true
 	GameManager.ui_blocking_input = true
+	AudioManager.play("book_open")
 	_refresh_journal()
 	_journal_root.visible = true
 	_journal_root.modulate.a = 0.0

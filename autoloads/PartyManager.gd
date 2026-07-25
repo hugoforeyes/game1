@@ -33,6 +33,12 @@ var _textures: Dictionary = {}         # npc_id -> Texture2D (companion walk she
 var _portraits: Dictionary = {}        # npc_id -> Texture2D (happy face portrait, cropped)
 var _escort_textures: Dictionary = {}  # npc_id -> Texture2D (escort walk sheet)
 var _escort_portraits: Dictionary = {} # npc_id -> Texture2D (escort portrait, cropped)
+## npc_id -> the packaged NPC dict (name + world/story dialogue trees) captured
+## while that character was still an authored NPC of some zone. A follower walks
+## with the player into zones whose package does not contain them, so the HUD
+## needs this to open a real conversation anywhere. In-memory only (rebuilt from
+## the packages as zones load); cleared with the rest of the roster on reset().
+var _npc_data_cache: Dictionary = {}
 var _fired: Dictionary = {}            # event_id -> true (one-shot)
 var _pending_join_events: Dictionary = {} # event_id -> event dict waiting for NPC quest work to finish
 var _loading_party_catalog: bool = false
@@ -58,6 +64,7 @@ func reset() -> void:
 	_portraits.clear()
 	_escort_textures.clear()
 	_escort_portraits.clear()
+	_npc_data_cache.clear()
 	_loading_party_catalog = false
 	_fired.clear()
 	_pending_join_events.clear()
@@ -169,6 +176,56 @@ func companion_texture(npc_id: String) -> Texture2D:
 
 func companion_name(npc_id: String) -> String:
 	return str((companions.get(npc_id, {}) as Dictionary).get("name", npc_id))
+
+
+## Remember a follower's full packaged NPC dict (dialogue trees included) so the
+## companion HUD can still open a real conversation in a zone whose package does
+## not list them. Called by Main for every packaged NPC that travels with the
+## player. Never overwrites a richer entry with a barer one.
+func cache_npc_data(npc_id: String, data: Dictionary) -> void:
+	if npc_id.is_empty() or data.is_empty():
+		return
+	var existing: Dictionary = _npc_data_cache.get(npc_id, {}) as Dictionary
+	if not existing.is_empty() and not _has_dialogue_payload(data) and _has_dialogue_payload(existing):
+		return
+	_npc_data_cache[npc_id] = data.duplicate(true)
+
+
+func _has_dialogue_payload(data: Dictionary) -> bool:
+	return not (data.get("world_dialogue", {}) as Dictionary).is_empty() \
+		or not (data.get("story_dialogue", {}) as Dictionary).is_empty() \
+		or not (data.get("conversation_tree", {}) as Dictionary).is_empty()
+
+
+## Best-known NPC dict for a follower: this zone's package first (freshest quest
+## markers), then the cache, else a minimal stub carrying at least id + name.
+func npc_data_for(npc_id: String) -> Dictionary:
+	var package: Dictionary = GameManager.get_scene_package()
+	var characters: Dictionary = package.get("characters", {}) as Dictionary
+	for raw_npc in characters.get("npcs", []) as Array:
+		if raw_npc is Dictionary and str((raw_npc as Dictionary).get("id", "")) == npc_id:
+			return (raw_npc as Dictionary).duplicate(true)
+	var cached: Dictionary = _npc_data_cache.get(npc_id, {}) as Dictionary
+	if not cached.is_empty():
+		return cached.duplicate(true)
+	return {"id": npc_id, "name": follower_name(npc_id)}
+
+
+## Display name for anyone currently travelling with the player (companion or
+## protected escort).
+func follower_name(npc_id: String) -> String:
+	if is_companion(npc_id):
+		return companion_name(npc_id)
+	if is_escort(npc_id):
+		return escort_name(npc_id)
+	return npc_id
+
+
+## Portrait for anyone currently travelling with the player.
+func follower_portrait(npc_id: String) -> Texture2D:
+	if is_companion(npc_id):
+		return companion_portrait(npc_id)
+	return escort_portrait(npc_id)
 
 
 ## Backend-authored battle skill ids for this companion (the LLM-picked set from

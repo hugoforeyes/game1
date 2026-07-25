@@ -51,6 +51,9 @@ func _on_body_entered(body: Node2D) -> void:
 	if body.get("camera") == null:
 		return  # only the player carries a camera
 	set_deferred("monitoring", false)
+	# Leather-foley scoop; the item toast that follows carries the chime, so the
+	# pickup itself stays tactile without doubling the bright layer.
+	AudioManager.play("pickup")
 	InventoryManager.add_item(item_id)
 	GameManager.mark_item_pickup_collected(pickup_id)
 	var sparkle := create_tween()

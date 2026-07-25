@@ -5,14 +5,17 @@ extends Node
 ## story run exists and persist independently in user://settings.cfg.
 
 signal music_volume_changed(percent: int)
+signal sfx_volume_changed(percent: int)
 signal fullscreen_changed(enabled: bool)
 signal language_changed(locale: String)
 
 const CONFIG_PATH := "user://settings.cfg"
 const DEFAULT_MUSIC_VOLUME := 80
+const DEFAULT_SFX_VOLUME := 90
 const DEFAULT_LANGUAGE := "en"
 const SUPPORTED_LANGUAGES := ["en", "vi"]
 const MUSIC_BUS_NAME := "Music"
+const SFX_BUS_NAME := "SFX"
 const WEB_FULLSCREEN_SYNC_TIMEOUT := 1.5
 
 const UI_COPY: Dictionary = {
@@ -22,13 +25,24 @@ const UI_COPY: Dictionary = {
 		"menu.settings": "SETTINGS",
 		"settings.title": "SETTINGS",
 		"settings.music": "MUSIC VOLUME",
+		"settings.sfx": "SFX VOLUME",
 		"settings.fullscreen": "FULLSCREEN",
 		"settings.windowed": "WINDOWED",
 		"settings.language": "LANGUAGE",
 		"settings.english": "ENGLISH",
 		"settings.vietnamese": "TIẾNG VIỆT",
 		"settings.back": "BACK",
+		"pause.title": "PAUSED",
+		"pause.resume": "RESUME",
+		"pause.save": "SAVE GAME",
+		"pause.saved": "SAVED ✓",
+		"pause.settings": "SETTINGS",
+		"pause.quit": "MAIN MENU",
+		"pause.quit_confirm": "PRESS AGAIN TO CONFIRM",
+		"pause.hint": "ESC TO CLOSE",
 		"menu.no_save": "- NO SAVE FOUND -",
+		"menu.chapter_label": "CHAPTER",
+		"menu.continue_failed": "- COULD NOT LOAD SAVE -",
 		"menu.connecting": "Connecting to story server...",
 		"menu.loading_save": "Loading saved journey...",
 		"menu.server_error": "- COULD NOT REACH STORY SERVER -",
@@ -57,13 +71,24 @@ const UI_COPY: Dictionary = {
 		"menu.settings": "CÀI ĐẶT",
 		"settings.title": "CÀI ĐẶT",
 		"settings.music": "ÂM LƯỢNG NHẠC",
+		"settings.sfx": "ÂM LƯỢNG HIỆU ỨNG",
 		"settings.fullscreen": "TOÀN MÀN HÌNH",
 		"settings.windowed": "CỬA SỔ",
 		"settings.language": "NGÔN NGỮ",
 		"settings.english": "ENGLISH",
 		"settings.vietnamese": "TIẾNG VIỆT",
 		"settings.back": "QUAY LẠI",
+		"pause.title": "TẠM DỪNG",
+		"pause.resume": "TIẾP TỤC",
+		"pause.save": "LƯU HÀNH TRÌNH",
+		"pause.saved": "ĐÃ LƯU ✓",
+		"pause.settings": "CÀI ĐẶT",
+		"pause.quit": "VỀ MENU CHÍNH",
+		"pause.quit_confirm": "NHẤN LẦN NỮA ĐỂ XÁC NHẬN",
+		"pause.hint": "ESC ĐỂ ĐÓNG",
 		"menu.no_save": "- CHƯA CÓ BẢN LƯU -",
+		"menu.chapter_label": "CHƯƠNG",
+		"menu.continue_failed": "- KHÔNG THỂ TẢI BẢN LƯU -",
 		"menu.connecting": "Đang kết nối máy chủ cốt truyện...",
 		"menu.loading_save": "Đang tải hành trình đã lưu...",
 		"menu.server_error": "- KHÔNG THỂ KẾT NỐI MÁY CHỦ -",
@@ -89,6 +114,7 @@ const UI_COPY: Dictionary = {
 }
 
 var music_volume_percent: int = DEFAULT_MUSIC_VOLUME
+var sfx_volume_percent: int = DEFAULT_SFX_VOLUME
 var fullscreen_enabled: bool = false
 var language: String = DEFAULT_LANGUAGE
 var _web_fullscreen_sync_active := false
@@ -99,8 +125,10 @@ var _web_fullscreen_elapsed := 0.0
 func _ready() -> void:
 	set_process(false)
 	_ensure_music_bus()
+	_ensure_sfx_bus()
 	_load_settings()
 	_apply_music_volume()
+	_apply_sfx_volume()
 	TranslationServer.set_locale(language)
 	var viewport := get_viewport()
 	if viewport != null and not viewport.size_changed.is_connected(_on_viewport_size_changed):
@@ -133,6 +161,16 @@ func set_music_volume_percent(percent: int) -> void:
 	_apply_music_volume()
 	_save_settings()
 	music_volume_changed.emit(music_volume_percent)
+
+
+func set_sfx_volume_percent(percent: int) -> void:
+	var next_value := clampi(percent, 0, 100)
+	if next_value == sfx_volume_percent:
+		return
+	sfx_volume_percent = next_value
+	_apply_sfx_volume()
+	_save_settings()
+	sfx_volume_changed.emit(sfx_volume_percent)
 
 
 func set_fullscreen(enabled: bool) -> void:
@@ -205,6 +243,23 @@ func _apply_music_volume() -> void:
 	AudioServer.set_bus_volume_db(bus_index, linear_to_db(maxf(linear, 0.0001)))
 
 
+func _ensure_sfx_bus() -> int:
+	var bus_index := AudioServer.get_bus_index(SFX_BUS_NAME)
+	if bus_index >= 0:
+		return bus_index
+	AudioServer.add_bus()
+	bus_index = AudioServer.bus_count - 1
+	AudioServer.set_bus_name(bus_index, SFX_BUS_NAME)
+	return bus_index
+
+
+func _apply_sfx_volume() -> void:
+	var bus_index := _ensure_sfx_bus()
+	var linear := float(sfx_volume_percent) / 100.0
+	AudioServer.set_bus_mute(bus_index, sfx_volume_percent <= 0)
+	AudioServer.set_bus_volume_db(bus_index, linear_to_db(maxf(linear, 0.0001)))
+
+
 func _apply_fullscreen_preference() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
@@ -244,6 +299,11 @@ func _load_settings() -> void:
 		0,
 		100,
 	)
+	sfx_volume_percent = clampi(
+		int(config.get_value("audio", "sfx_volume", DEFAULT_SFX_VOLUME)),
+		0,
+		100,
+	)
 	fullscreen_enabled = bool(config.get_value("display", "fullscreen", false))
 	var saved_language := str(config.get_value("localization", "language", DEFAULT_LANGUAGE)).to_lower()
 	language = saved_language if SUPPORTED_LANGUAGES.has(saved_language) else DEFAULT_LANGUAGE
@@ -252,6 +312,7 @@ func _load_settings() -> void:
 func _save_settings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("audio", "music_volume", music_volume_percent)
+	config.set_value("audio", "sfx_volume", sfx_volume_percent)
 	config.set_value("display", "fullscreen", fullscreen_enabled)
 	config.set_value("localization", "language", language)
 	var error := config.save(_settings_path())
