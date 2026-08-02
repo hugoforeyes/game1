@@ -104,6 +104,26 @@ var collected_item_pickup_ids: Dictionary = {}
 # up by talking to the victim). Checked by LiveActionDirector before starting so
 # a finished show never replays just by re-entering the zone.
 var ended_live_action_ids: Dictionary = {}
+# beat_id -> monotonically increasing completion order for every zone-scenario
+# beat the player has actually FINISHED witnessing. Older saves used `true`;
+# ZoneScenarioDirector still accepts those entries, after the ordered entries.
+# The play script's world state is NOT stored globally — it is reconstructed
+# inside the current zone from this completion log. This avoids an actor/object id
+# shared by two zones leaking one zone's temporary presentation into the other.
+var fired_scenario_beat_ids: Dictionary = {}
+var scenario_beat_completion_sequence: int = 0
+# beat_id -> true when the timeline consumed a beat WITHOUT applying its authored
+# consequence (unselected choice branch, corrupt/missing presentation). It still
+# advances ordering, but replay must never resurrect the unseen effect.
+var retired_scenario_beat_ids: Dictionary = {}
+# beat_id -> true after a one-shot world event matched that beat while an earlier
+# beat still owned the quest timeline. Unlike objective/choice milestones, raw
+# npc/item/object/zone-clear events cannot be re-derived later, so this receipt
+# survives save/re-entry until the beat actually finishes.
+var latched_scenario_trigger_beat_ids: Dictionary = {}
+# Mirrors scene_zone_scenario.PLAYER_SPEECH_MAX_ANCHOR_RADIUS: past this the
+# camera may be away at the anchor and a player bubble would go unseen.
+const PLAYER_SPEECH_MAX_ANCHOR_TILES := 6.0
 # String(chapter_number) -> true once that chapter's story is done (all main
 # quests completed + its boss zone reached — see ChapterFlow._check_chapter_
 # completion). Unlocks the NEXT chapter on the world map; the player travels
@@ -771,6 +791,53 @@ func mark_live_action_ended(live_action_id: String) -> void:
 func is_live_action_ended(live_action_id: String) -> bool:
 	return ended_live_action_ids.has(live_action_id)
 
+func mark_scenario_beat_fired(beat_id: String) -> void:
+	_record_scenario_beat(beat_id, false)
+
+func mark_scenario_beat_retired(beat_id: String) -> void:
+	_record_scenario_beat(beat_id, true)
+
+func _record_scenario_beat(beat_id: String, retired: bool) -> void:
+	if beat_id.is_empty():
+		return
+	latched_scenario_trigger_beat_ids.erase(beat_id)
+	if fired_scenario_beat_ids.has(beat_id):
+		if retired and not retired_scenario_beat_ids.has(beat_id):
+			retired_scenario_beat_ids[beat_id] = true
+			_autosave()
+		return
+	scenario_beat_completion_sequence += 1
+	fired_scenario_beat_ids[beat_id] = scenario_beat_completion_sequence
+	if retired:
+		retired_scenario_beat_ids[beat_id] = true
+	# A completed presentation is the authority for the zone's reconstructed world
+	# state. Persist ordinary fired beats just as eagerly as retired beats; otherwise
+	# quitting before some unrelated save event can replay the show and lose its
+	# actor/object consequence.
+	_autosave()
+
+func is_scenario_beat_fired(beat_id: String) -> bool:
+	return fired_scenario_beat_ids.has(beat_id)
+
+func is_scenario_beat_retired(beat_id: String) -> bool:
+	return retired_scenario_beat_ids.has(beat_id)
+
+func scenario_beat_completion_order(beat_id: String) -> int:
+	var value: Variant = fired_scenario_beat_ids.get(beat_id, 0)
+	if value is bool:
+		return 0
+	return maxi(0, int(value))
+
+func latch_scenario_beat_trigger(beat_id: String) -> void:
+	if beat_id.is_empty() or fired_scenario_beat_ids.has(beat_id) \
+			or latched_scenario_trigger_beat_ids.has(beat_id):
+		return
+	latched_scenario_trigger_beat_ids[beat_id] = true
+	_autosave()
+
+func is_scenario_beat_trigger_latched(beat_id: String) -> bool:
+	return latched_scenario_trigger_beat_ids.has(beat_id)
+
 func mark_chapter_completed(chapter_number: int) -> void:
 	completed_chapter_numbers[str(chapter_number)] = true
 	_autosave()
@@ -788,6 +855,10 @@ func reset_combat_progress() -> void:
 	talk_log.clear()
 	collected_item_pickup_ids.clear()
 	ended_live_action_ids.clear()
+	fired_scenario_beat_ids.clear()
+	scenario_beat_completion_sequence = 0
+	retired_scenario_beat_ids.clear()
+	latched_scenario_trigger_beat_ids.clear()
 	completed_chapter_numbers.clear()
 	# A resume sets this AFTER the resets; a new game leaves it cleared.
 	pending_player_restore = {}
@@ -805,6 +876,10 @@ func serialize_progress() -> Dictionary:
 		"talk_log": talk_log.duplicate(true),
 		"collected_item_pickup_ids": collected_item_pickup_ids.duplicate(true),
 		"ended_live_action_ids": ended_live_action_ids.duplicate(true),
+		"fired_scenario_beat_ids": fired_scenario_beat_ids.duplicate(true),
+		"scenario_beat_completion_sequence": scenario_beat_completion_sequence,
+		"retired_scenario_beat_ids": retired_scenario_beat_ids.duplicate(true),
+		"latched_scenario_trigger_beat_ids": latched_scenario_trigger_beat_ids.duplicate(true),
 		"completed_chapter_numbers": completed_chapter_numbers.duplicate(true),
 	}
 
@@ -818,6 +893,28 @@ func apply_progress(data: Dictionary) -> void:
 	talk_log = (data.get("talk_log", {}) as Dictionary).duplicate(true)
 	collected_item_pickup_ids = (data.get("collected_item_pickup_ids", {}) as Dictionary).duplicate(true)
 	ended_live_action_ids = (data.get("ended_live_action_ids", {}) as Dictionary).duplicate(true)
+	fired_scenario_beat_ids = (data.get("fired_scenario_beat_ids", {}) as Dictionary).duplicate(true)
+	scenario_beat_completion_sequence = maxi(
+		0, int(data.get("scenario_beat_completion_sequence", 0))
+	)
+	retired_scenario_beat_ids = (
+		data.get("retired_scenario_beat_ids", {}) as Dictionary
+	).duplicate(true)
+	for beat_id in retired_scenario_beat_ids.keys():
+		if not fired_scenario_beat_ids.has(beat_id):
+			retired_scenario_beat_ids.erase(beat_id)
+	latched_scenario_trigger_beat_ids = (
+		data.get("latched_scenario_trigger_beat_ids", {}) as Dictionary
+	).duplicate(true)
+	for beat_id in fired_scenario_beat_ids.keys():
+		latched_scenario_trigger_beat_ids.erase(beat_id)
+	# Migration/safety: a save may carry ordered values without the explicit
+	# counter, or a stale counter lower than its largest stored value.
+	for raw_order in fired_scenario_beat_ids.values():
+		if not (raw_order is bool):
+			scenario_beat_completion_sequence = maxi(
+				scenario_beat_completion_sequence, int(raw_order)
+			)
 	completed_chapter_numbers = (data.get("completed_chapter_numbers", {}) as Dictionary).duplicate(true)
 	player_stats_changed.emit()
 
@@ -1108,6 +1205,14 @@ func _apply_scene_package(package_data: Dictionary, scene_root_dir: String) -> E
 	if not package_data.has("instances"):
 		print("[GameManager] package missing instances")
 		return ERR_INVALID_DATA
+	# Enrichment, never a load blocker: unrunnable beats are dropped and the zone
+	# plays on (see _sanitize_zone_scenario_block).
+	if package_data.has("zone_scenario"):
+		var cleaned_scenario := _sanitize_zone_scenario_block(package_data.get("zone_scenario"))
+		if cleaned_scenario.is_empty():
+			package_data.erase("zone_scenario")
+		else:
+			package_data["zone_scenario"] = cleaned_scenario
 
 	var background_path: String = scene_root_dir.path_join(str(package_data.get("background_image", "")))
 	if not FileAccess.file_exists(background_path):
@@ -1157,6 +1262,106 @@ func _apply_scene_package(package_data: Dictionary, scene_root_dir: String) -> E
 	if not main_sprite_file.is_empty():
 		imported_player_sprite_path = scene_root_dir.path_join(main_sprite_file)
 	return OK
+
+
+## Keep only the beats this build can actually run, and return the cleaned block.
+##
+## The play script is ENRICHMENT on a zone that is fully playable without it, so a
+## malformed beat must never cost the player the zone — the same rule the two
+## sibling languages already follow (`_build_packaged_cutscenes` /
+## `_build_packaged_live_actions` drop invalid entries rather than failing the
+## package). A hand-edited or stale package is exactly the case where refusing to
+## load is worst: the background, cast, objects and quests are all intact, and the
+## player would simply be unable to enter, with nothing but a console line to say
+## why. Everything the checks protect against is still protected — a rejected beat
+## never reaches ZoneScenarioDirector — it is only the blast radius that changes.
+func _sanitize_zone_scenario_block(raw_block: Variant) -> Dictionary:
+	if raw_block == null or not (raw_block is Dictionary):
+		return {}
+	var block := (raw_block as Dictionary).duplicate(true)
+	if int(block.get("version", 0)) < 1 \
+			or not (block.get("scenarios", []) is Array) \
+			or not (block.get("claims", {}) is Dictionary):
+		print("[GameManager] zone_scenario block unusable; zone plays without a play script")
+		return {}
+	var beat_ids: Dictionary = {}
+	var dropped := 0
+	var kept_scenarios: Array = []
+	for raw_scenario in (block.get("scenarios", []) as Array):
+		if not (raw_scenario is Dictionary):
+			dropped += 1
+			continue
+		var scenario := (raw_scenario as Dictionary).duplicate(true)
+		# Empty quest_id is a deliberate zone-level frame used by an unowned
+		# zone-enter cutscene from the chapter plan. Its beat trigger still owns
+		# observability, so it is runnable without inventing a fake quest.
+		if not (scenario.get("beats", []) is Array):
+			dropped += 1
+			continue
+		var kept_beats: Array = []
+		for raw_beat in (scenario.get("beats", []) as Array):
+			if not (raw_beat is Dictionary):
+				dropped += 1
+				continue
+			var beat := raw_beat as Dictionary
+			var beat_id := str(beat.get("id", ""))
+			if beat_id.is_empty() or beat_ids.has(beat_id) or not _beat_is_runnable(beat):
+				dropped += 1
+				continue
+			beat_ids[beat_id] = true
+			kept_beats.append(beat)
+		if kept_beats.is_empty():
+			continue
+		scenario["beats"] = kept_beats
+		kept_scenarios.append(scenario)
+	block["scenarios"] = kept_scenarios
+	if dropped > 0:
+		print("[GameManager] zone_scenario dropped %d unrunnable beat(s)/scenario(s)" % dropped)
+	if kept_scenarios.is_empty() and (block.get("initial_state", {}) as Dictionary).is_empty():
+		return {}
+	return block
+
+
+func _beat_is_runnable(beat: Dictionary) -> bool:
+	const VALID_TYPES := ["objective", "cutscene", "vignette", "live_action", "state"]
+	const VALID_TRIGGERS := [
+		"zone_enter", "objective_started", "objective_completed", "quest_complete",
+		"quest_choice", "npc_talked", "enemy_defeated", "item_obtained",
+		"object_interacted", "zone_cleared",
+	]
+	var beat_type := str(beat.get("type", ""))
+	var trigger: Variant = beat.get("trigger")
+	if not beat_type in VALID_TYPES or not (trigger is Dictionary) \
+			or not str((trigger as Dictionary).get("type", "")) in VALID_TRIGGERS:
+		return false
+	if beat_type == "cutscene" and str(beat.get("cutscene_id", "")).is_empty():
+		return false
+	if beat_type == "live_action" and str(beat.get("live_action_id", "")).is_empty():
+		return false
+	if beat_type != "vignette":
+		return true
+	var vignette: Variant = beat.get("vignette")
+	if not (vignette is Dictionary) \
+			or not ((vignette as Dictionary).get("actions", []) is Array) \
+			or ((vignette as Dictionary).get("actions", []) as Array).is_empty():
+		return false
+	var vignette_data := vignette as Dictionary
+	var has_player_speech := false
+	for raw_action in (vignette_data.get("actions", []) as Array):
+		if raw_action is Dictionary \
+				and str((raw_action as Dictionary).get("type", "")) == "say" \
+				and str((raw_action as Dictionary).get("actor", "")) == "player":
+			has_player_speech = true
+			break
+	# A cutaway may move the camera to a remote event, but it cannot truthfully
+	# make the player's body speak from that remote stage. Authoring already
+	# rejects this; this keeps a hand-edited or stale package to the same contract.
+	if has_player_speech and (
+		str(vignette_data.get("witness", "")) != "in_place"
+		or float(vignette_data.get("activation_radius_tiles", 999.0)) > PLAYER_SPEECH_MAX_ANCHOR_TILES
+	):
+		return false
+	return true
 
 
 ## Rewrite the package's player-facing strings into the active UI language using

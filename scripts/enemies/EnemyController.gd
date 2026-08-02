@@ -49,6 +49,10 @@ var _live_action_hold_timer: float = 0.0
 var _live_action_contact_cooldown: float = 0.0
 var _live_action_prev_position := Vector2.ZERO
 var _live_action_stuck_timer: float = 0.0
+var _default_collision_layer: int = 0
+var _default_collision_mask: int = 0
+var _default_modulate := Color.WHITE
+var _default_shadow_visible := true
 
 func setup(data: Dictionary, world_context: Dictionary) -> void:
 	enemy_data = data
@@ -62,6 +66,10 @@ func setup(data: Dictionary, world_context: Dictionary) -> void:
 	aggro_radius = float(spawn.get("aggro_radius", 4))
 	global_position = _tile_to_pixel_center(spawn_tile)
 	target_position = global_position
+	_default_collision_layer = collision_layer
+	_default_collision_mask = collision_mask
+	_default_modulate = modulate
+	_default_shadow_visible = shadow.visible
 
 	if bool(data.get("_spared", false)):
 		state = State.PASSIVE
@@ -70,6 +78,60 @@ func setup(data: Dictionary, world_context: Dictionary) -> void:
 	_setup_sprite_frames()
 	alert_label.visible = false
 	_pick_wander_target()
+
+
+func apply_actor_state(state_data: Dictionary) -> void:
+	## Scenario NPCs already honour dead/inactive/hidden presentations. Enemies
+	## need the same contract or a scripted death leaves a grey body that still
+	## chases the player and starts battles.
+	var state_name := str(state_data.get("state", "")).strip_edges().to_lower()
+	var presentation := str(state_data.get("presentation", "")).strip_edges().to_lower()
+	if state_name in ["hidden", "removed", "despawned"] \
+			or presentation in ["hidden", "removed", "none"]:
+		end_live_action()
+		visible = false
+		set_physics_process(false)
+		collision_layer = 0
+		collision_mask = 0
+		velocity = Vector2.ZERO
+		alert_label.visible = false
+		return
+	if state_name == "dead" or presentation == "corpse":
+		end_live_action()
+		visible = true
+		set_physics_process(false)
+		collision_layer = 0
+		collision_mask = 0
+		velocity = Vector2.ZERO
+		state = State.PASSIVE
+		rotation_degrees = 82.0
+		modulate = Color(0.55, 0.5, 0.5, 1.0)
+		shadow.visible = false
+		alert_label.visible = false
+		return
+	if state_name in ["inactive", "disabled"] or presentation == "inactive":
+		end_live_action()
+		visible = true
+		set_physics_process(false)
+		collision_layer = 0
+		collision_mask = 0
+		velocity = Vector2.ZERO
+		state = State.PASSIVE
+		rotation_degrees = 0.0
+		modulate = Color(_default_modulate, 0.55)
+		shadow.visible = _default_shadow_visible
+		alert_label.visible = false
+		return
+	visible = true
+	set_physics_process(true)
+	collision_layer = _default_collision_layer
+	collision_mask = _default_collision_mask
+	rotation_degrees = 0.0
+	modulate = _default_modulate
+	shadow.visible = _default_shadow_visible
+	if state == State.PASSIVE and not bool(enemy_data.get("_spared", false)):
+		state = State.WANDER
+		_pick_wander_target()
 
 func _physics_process(delta: float) -> void:
 	if GameManager.ui_blocking_input:

@@ -67,7 +67,10 @@ func _edge_dir() -> Vector2:
 
 
 func _on_body_entered(body: Node2D) -> void:
-	if GameManager.ui_blocking_input:
+	# In-place vignettes leave movement live, so this automatic edge trigger must
+	# honour their non-modal scenario lock explicitly. Otherwise the player can walk
+	# out of the zone halfway through a timed story performance.
+	if GameManager.ui_blocking_input or WorldInteractionManager.is_scenario_locked():
 		return
 	if not _is_player_body(body):
 		return

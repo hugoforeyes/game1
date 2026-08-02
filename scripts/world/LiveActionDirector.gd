@@ -62,7 +62,17 @@ var _characters_root: Node2D = null
 var _player: Node2D = null
 
 
-func setup(player: Node2D, characters_root: Node2D, live_actions: Array) -> void:
+func setup(
+	player: Node2D,
+	characters_root: Node2D,
+	live_actions: Array,
+	scenario_claimed_ids: Dictionary = {},
+) -> void:
+	## `scenario_claimed_ids` are shows the zone play script has taken ownership of
+	## (ZoneScenarioDirector). They are built exactly like any other record but
+	## start HELD: they never begin on their own, because the script decides which
+	## beat opens the situation and which one resolves it. Everything else keeps
+	## starting on zone entry as before.
 	_player = player
 	_characters_root = characters_root
 	for raw in live_actions:
@@ -78,6 +88,7 @@ func setup(player: Node2D, characters_root: Node2D, live_actions: Array) -> void
 			"id": id,
 			"kind": kind,
 			"state": STATE_PENDING,
+			"held": scenario_claimed_ids.has(id),
 			"delay": maxf(float(config.get("start_delay_seconds", DEFAULT_START_DELAY)), 0.0),
 			"npc_actors": [],
 			"enemy_actors": [],
@@ -108,7 +119,65 @@ func setup(player: Node2D, characters_root: Node2D, live_actions: Array) -> void
 		})
 	if not _records.is_empty():
 		QuestManager.npc_talked.connect(_on_npc_talked)
-	print("[LiveAction] zone live_actions=%d" % _records.size())
+	print("[LiveAction] zone live_actions=%d held_by_scenario=%d" % [
+		_records.size(), scenario_claimed_ids.size(),
+	])
+
+
+## The play script opens this situation now.
+func scenario_start(live_action_id: String) -> bool:
+	for record in _records:
+		if str(record["id"]) != live_action_id:
+			continue
+		var state := int(record.get("state", STATE_ENDED))
+		if state in [STATE_RUNNING, STATE_CATCH]:
+			# This is an acknowledgement of an already-running show, not merely
+			# an acknowledgement that a record with this id exists.
+			return true
+		if state == STATE_ENDED \
+				or GameManager.is_live_action_ended(live_action_id):
+			return false
+
+		# A claimed show is cast synchronously. ZoneScenarioDirector may only
+		# persist its start beat after this returns true, so "true" must mean all
+		# currently-required bodies accepted live-action control and STATE_RUNNING
+		# has actually begun. If a body is temporarily busy/not mounted, keep the
+		# record held and let the scenario retry without losing the beat.
+		record["delay"] = 0.0
+		if not _cast_record(record, false, true):
+			if GameManager.is_live_action_ended(live_action_id):
+				record["state"] = STATE_ENDED
+				record["held"] = false
+			else:
+				record["state"] = STATE_PENDING
+				record["held"] = true
+			return false
+		record["held"] = false
+		_start_running_record(record)
+		print("[LiveAction] released and started by scenario id=%s" % live_action_id)
+		return true
+	return false
+
+
+## The play script's resolving beat has landed: end the show wherever it is. A
+## show still held (never started) is simply retired, so a situation the player
+## resolved before it could begin does not pop up afterwards.
+func scenario_end(live_action_id: String) -> void:
+	for record in _records:
+		if str(record["id"]) != live_action_id:
+			continue
+		match int(record["state"]):
+			STATE_RUNNING, STATE_CATCH:
+				# Release synchronously. The resolving objective may immediately
+				# unlock a vignette that uses the same body; leaving only a pending
+				# reason until the next physics tick makes that vignette skip its
+				# choreography while still reporting success.
+				_end_action(record, "scenario_resolved")
+			STATE_PENDING:
+				record["state"] = STATE_ENDED
+				record["held"] = false
+				GameManager.mark_live_action_ended(live_action_id)
+		return
 
 
 func _physics_process(delta: float) -> void:
@@ -141,6 +210,9 @@ func _step_pending(record: Dictionary, delta: float) -> void:
 	if GameManager.is_live_action_ended(str(record["id"])):
 		record["state"] = STATE_ENDED
 		return
+	if bool(record.get("held", false)):
+		# Owned by the zone play script; it will call scenario_start().
+		return
 	var story_ref := _story_ref(config)
 	if not story_ref.is_empty() and QuestManager.has_reached_story_ref(story_ref):
 		# The situation this show dramatizes is already resolved — never stage it.
@@ -153,6 +225,10 @@ func _step_pending(record: Dictionary, delta: float) -> void:
 
 	if not _cast_record(record):
 		return
+	_start_running_record(record)
+
+
+func _start_running_record(record: Dictionary) -> void:
 	record["state"] = STATE_RUNNING
 	print("[LiveAction] start id=%s kind=%s npcs=%d hostiles=%d" % [
 		record["id"], record["kind"],
@@ -160,7 +236,11 @@ func _step_pending(record: Dictionary, delta: float) -> void:
 	])
 
 
-func _cast_record(record: Dictionary) -> bool:
+func _cast_record(
+	record: Dictionary,
+	terminal_on_unavailable: bool = true,
+	require_full_cast: bool = false,
+) -> bool:
 	## Resolve the kind's cast from live zone nodes and put every controlled actor
 	## into live-action mode. On an unmeetable cast the record ends (persisted when
 	## the show can never come back — e.g. its hostiles are already defeated).
@@ -179,19 +259,22 @@ func _cast_record(record: Dictionary) -> bool:
 		"chase":
 			var victim := _find_npc(str(config.get("target_npc_id", "")))
 			if victim == null or not victim.can_return_home():
-				record["state"] = STATE_ENDED
+				if terminal_on_unavailable:
+					record["state"] = STATE_ENDED
 				return false
 			npc_actors = [victim]
 			talk_ids = [str(config.get("target_npc_id", ""))]
 			enemy_actors = _resolve_enemies(config.get("pursuer_enemy_ids"))
 		"standoff":
-			for holder_id in config.get("holder_npc_ids", []) as Array:
+			var holder_ids := config.get("holder_npc_ids", []) as Array
+			for holder_id in holder_ids:
 				var holder := _find_npc(str(holder_id))
 				if holder != null and holder.can_return_home():
 					npc_actors.append(holder)
 					talk_ids.append(str(holder_id))
-			if npc_actors.is_empty():
-				record["state"] = STATE_ENDED
+			if npc_actors.is_empty() or (require_full_cast and npc_actors.size() != holder_ids.size()):
+				if terminal_on_unavailable:
+					record["state"] = STATE_ENDED
 				return false
 			enemy_actors = _resolve_enemies(config.get("aggressor_enemy_ids"))
 		"sentry":
@@ -200,29 +283,38 @@ func _cast_record(record: Dictionary) -> bool:
 			if not protected_id.is_empty():
 				var protected := _find_npc(protected_id)
 				if protected == null or not protected.can_return_home():
-					record["state"] = STATE_ENDED
+					if terminal_on_unavailable:
+						record["state"] = STATE_ENDED
 					return false
 				# Watched, never controlled: the protected NPC keeps its normal
 				# ambient life inside the guard ring.
 				watch_npcs = [protected]
 				talk_ids = [protected_id]
 		"shuttle":
-			for carrier_id in config.get("carrier_npc_ids", []) as Array:
+			var carrier_ids := config.get("carrier_npc_ids", []) as Array
+			for carrier_id in carrier_ids:
 				var carrier := _find_npc(str(carrier_id))
 				if carrier != null and carrier.can_return_home():
 					npc_actors.append(carrier)
 					talk_ids.append(str(carrier_id))
 			var anchor := _find_npc(str(config.get("to_npc_id", "")))
-			if npc_actors.is_empty() or anchor == null or not anchor.can_return_home():
-				record["state"] = STATE_ENDED
+			if npc_actors.is_empty() or anchor == null or not anchor.can_return_home() \
+					or (require_full_cast and npc_actors.size() != carrier_ids.size()):
+				if terminal_on_unavailable:
+					record["state"] = STATE_ENDED
 				return false
 			watch_npcs = [anchor]
 
 	# Every kind except shuttle needs its hostile side alive; defeated ids persist
 	# across loads, so an empty side here means the show is permanently resolved.
 	if kind != "shuttle" and enemy_actors.is_empty():
-		record["state"] = STATE_ENDED
-		GameManager.mark_live_action_ended(str(record["id"]))
+		if _all_configured_hostiles_resolved(record):
+			record["state"] = STATE_ENDED
+			GameManager.mark_live_action_ended(str(record["id"]))
+		elif terminal_on_unavailable:
+			record["state"] = STATE_ENDED
+		return false
+	if require_full_cast and not _all_unresolved_hostiles_cast(record, enemy_actors):
 		return false
 
 	var origins := {}
@@ -253,6 +345,45 @@ func _cast_record(record: Dictionary) -> bool:
 			}
 			index += 1
 		record["legs"] = legs
+	return true
+
+
+func _configured_hostile_ids(record: Dictionary) -> Array:
+	var config := record["config"] as Dictionary
+	match str(record["kind"]):
+		"chase":
+			return config.get("pursuer_enemy_ids", []) as Array
+		"standoff":
+			return config.get("aggressor_enemy_ids", []) as Array
+		"sentry":
+			return config.get("sentry_enemy_ids", []) as Array
+	return []
+
+
+func _hostile_is_durably_resolved(enemy_id: String) -> bool:
+	return GameManager.defeated_enemy_ids.has(enemy_id) \
+		or GameManager.spared_enemy_ids.has(enemy_id)
+
+
+func _all_configured_hostiles_resolved(record: Dictionary) -> bool:
+	var ids := _configured_hostile_ids(record)
+	return not ids.is_empty() and ids.all(func(enemy_id: Variant) -> bool:
+		return _hostile_is_durably_resolved(str(enemy_id))
+	)
+
+
+func _all_unresolved_hostiles_cast(record: Dictionary, actors: Array) -> bool:
+	var cast_ids: Dictionary = {}
+	for actor in actors:
+		if actor == null or not is_instance_valid(actor):
+			continue
+		var data: Variant = actor.get("enemy_data")
+		if data is Dictionary:
+			cast_ids[str((data as Dictionary).get("id", ""))] = true
+	for enemy_id in _configured_hostile_ids(record):
+		var id := str(enemy_id)
+		if not _hostile_is_durably_resolved(id) and not cast_ids.has(id):
+			return false
 	return true
 
 

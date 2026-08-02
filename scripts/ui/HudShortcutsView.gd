@@ -108,8 +108,10 @@ func _make_icon(file_name: String, rect: Rect2) -> TextureRect:
 
 func _process(_delta: float) -> void:
 	# The shortcuts belong to the exploration HUD — hide them the moment any
-	# blocking screen (journal, inventory, map, battle, dialogue...) is open.
-	_root.visible = not GameManager.ui_blocking_input
+	# blocking screen (journal, inventory, map, battle, dialogue...) is open, or
+	# while an off-screen vignette owns the camera.
+	_root.visible = not GameManager.ui_blocking_input \
+		and not WorldInteractionManager.is_scenario_locked()
 
 
 func _open_map() -> void:

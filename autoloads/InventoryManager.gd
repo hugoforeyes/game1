@@ -995,7 +995,7 @@ func _toggle_screen() -> void:
 		GameManager.ui_blocking_input = false
 		AudioManager.play("ui_close")
 		return
-	if GameManager.ui_blocking_input:
+	if GameManager.ui_blocking_input or WorldInteractionManager.is_scenario_locked():
 		return
 	_screen_open = true
 	GameManager.ui_blocking_input = true

@@ -6,6 +6,7 @@ var _layer: CanvasLayer = null
 var _prompt: Node2D = null
 var _candidates: Array[Dictionary] = []
 var _active_candidate: Dictionary = {}
+var _scenario_locks: Dictionary = {}
 
 
 func _ready() -> void:
@@ -43,6 +44,27 @@ func is_prompt_active() -> bool:
 	return not _active_candidate.is_empty()
 
 
+func is_scenario_locked() -> bool:
+	## Public read-only gate for exploration modals as well as world prompts.
+	## During a vignette the world keeps simulating, but opening a prompt or
+	## pause/map/journal/inventory screen would let the timed story play unseen.
+	return not _scenario_locks.is_empty()
+
+
+func set_scenario_locked(owner_key: String, locked: bool) -> void:
+	## A vignette is not a modal (movement and the world keep simulating), but a
+	## competing prompt/modal would freeze or cover its fixed real-time script.
+	if owner_key.is_empty():
+		return
+	if locked:
+		_scenario_locks[owner_key] = true
+	else:
+		_scenario_locks.erase(owner_key)
+	if not _scenario_locks.is_empty():
+		_candidates.clear()
+		_clear_active()
+
+
 func clear_owner(owner: Node) -> void:
 	if owner == null:
 		return
@@ -52,7 +74,7 @@ func clear_owner(owner: Node) -> void:
 
 func _process(_delta: float) -> void:
 	_ensure_prompt()
-	if GameManager.ui_blocking_input:
+	if GameManager.ui_blocking_input or not _scenario_locks.is_empty():
 		_candidates.clear()
 		_clear_active()
 		return
@@ -120,7 +142,7 @@ func _clear_active() -> void:
 
 
 func _on_prompt_confirmed(item: String, index: int) -> void:
-	if _active_candidate.is_empty():
+	if _active_candidate.is_empty() or not _scenario_locks.is_empty():
 		return
 	# Same rule as _select_candidate(): validate the raw Variant before casting.
 	var owner_ref: Variant = _active_candidate.get("owner")

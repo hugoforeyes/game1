@@ -208,6 +208,8 @@ func notify_zone_entered(zone_id: String) -> void:
 	_progress_reach_objectives()
 	_settle_collect_objectives()
 	_settle_defeat_objectives()
+	for quest in quests:
+		_queue_current_automatic_choice(quest)
 	quests_changed.emit()
 	_refresh_tracker()
 
@@ -221,6 +223,7 @@ func _activate_quest(quest: Dictionary) -> void:
 		tracked_quest_id = str(quest.get("id", ""))
 	_queue_quest_announcement("new_quest", quest)
 	_skip_unavailable_objectives(quest)
+	_queue_current_automatic_choice(quest)
 	# The first actionable objective deserves the same narrative hand-off as every
 	# later objective. If this beat immediately satisfies it, the collapse policy
 	# replaces it with the newest still-actionable objective before playback.
@@ -628,6 +631,29 @@ func completed_objective_count(quest_id: String) -> int:
 			return 0
 
 
+func objective_index_of(quest_id: String, objective_id: String) -> int:
+	## Zero-based position of an objective inside its quest, or -1 when either id is
+	## unknown. Read against `completed_objective_count` this answers "how far past
+	## this beat is the player" — which is what the zone play script needs to tell a
+	## beat that is due from one whose moment has already gone by.
+	## Objective ids are looked up in the authored array rather than assumed to be
+	## shaped o1/o2/… (same reason has_reached_story_ref does it that way).
+	for quest in quests:
+		if not (quest is Dictionary) or str((quest as Dictionary).get("id", "")) != quest_id:
+			continue
+		var objectives: Array = (quest as Dictionary).get("objectives", []) as Array
+		for index in range(objectives.size()):
+			if not (objectives[index] is Dictionary):
+				continue
+			var authored_id := str((objectives[index] as Dictionary).get("id", "")).strip_edges()
+			if authored_id.is_empty():
+				authored_id = "o%d" % (index + 1)
+			if authored_id == objective_id:
+				return index
+		return -1
+	return -1
+
+
 func is_objective_active(quest_id: String, objective_id: String) -> bool:
 	## True if this quest is active AND the given objective is its current one.
 	## Used to gate NPC hint options so a hint only appears while the player is
@@ -637,6 +663,30 @@ func is_objective_active(quest_id: String, objective_id: String) -> bool:
 			continue
 		var objective: Dictionary = _current_objective(quest)
 		return not objective.is_empty() and str(objective.get("id")) == objective_id
+	return false
+
+
+func quest_state_name(quest_id: String) -> String:
+	## Small read-only contract for zone scenario gating. In particular, a side
+	## quest's zone-enter setup must not run before the player accepts the quest.
+	return str((quest_states.get(quest_id, {}) as Dictionary).get("state", ""))
+
+
+func is_quest_started(quest_id: String) -> bool:
+	return quest_state_name(quest_id) in ["active", "completed"]
+
+
+func will_start_on_zone_entry(quest_id: String, zone_id: String) -> bool:
+	## Main constructs the imported world before notify_zone_entered(). This lets
+	## the scenario pre-apply setup for an environmental/auto quest that will be
+	## activated synchronously on this entry, avoiding a one-frame ambush flash.
+	if quest_state_name(quest_id) != "inactive":
+		return false
+	for quest in quests:
+		if str((quest as Dictionary).get("id", "")) != quest_id:
+			continue
+		return _quest_giver_npc(quest as Dictionary).is_empty() \
+			and _quest_start_zone(quest as Dictionary) == zone_id
 	return false
 
 
@@ -913,6 +963,7 @@ func _complete_current_objective(quest: Dictionary) -> void:
 	if state["objective_index"] >= objectives.size():
 		_finish_quest(quest)
 	else:
+		_queue_current_automatic_choice(quest)
 		_queue_quest_announcement("objective", quest)
 		print("[Quest] %s objective %d/%d" % [quest.get("id"), state["objective_index"], objectives.size()])
 
@@ -932,6 +983,27 @@ func set_choice_illustration(option_id: String, texture: Texture2D) -> void:
 
 func choice_illustration(option_id: String) -> Texture2D:
 	return choice_illustrations.get(option_id) as Texture2D
+
+
+func _queue_current_automatic_choice(quest: Dictionary) -> void:
+	## Quest V2 can model a choice between two different people/actions, so there
+	## is intentionally no single target_npc_id to talk to. Queue that choice when
+	## it becomes current in its zone. Choices with a concrete NPC retain the
+	## established conversation hand-off.
+	var objective := _current_objective(quest)
+	if objective.is_empty() or str(objective.get("kind", "")) != "choice" \
+			or not str(objective.get("target_npc_id", "")).is_empty() \
+			or str(objective.get("zone_id", "")) != current_zone_id:
+		return
+	var quest_id := str(quest.get("id", ""))
+	var objective_id := str(objective.get("id", ""))
+	var state := _state_of(quest)
+	if (state.get("choices", {}) as Dictionary).has(objective_id):
+		return
+	for pending in _pending_choices:
+		if str(((pending as Dictionary).get("quest", {}) as Dictionary).get("id", "")) == quest_id:
+			return
+	_pending_choices.append({"quest": quest, "objective": objective})
 
 
 ## The {quest, objective} payload for a quest whose CURRENT objective is an
@@ -1273,7 +1345,19 @@ func _process(_delta: float) -> void:
 		_tracker_view.position = Vector2(12.0, PartyHudViewScript.bottom_y + 12.0)
 
 	if not _pending_choices.is_empty() and not _choice_open and not GameManager.ui_blocking_input:
-		_open_choice(_pending_choices.pop_front() as Dictionary)
+		var narrative_owner := get_tree().get_first_node_in_group("narrative_playback_owner")
+		var scenario_or_cutscene_pending := narrative_owner != null \
+			and narrative_owner.has_method("has_pending_narrative_playback") \
+			and bool(narrative_owner.call("has_pending_narrative_playback"))
+		if not higher_priority_notification and not scenario_or_cutscene_pending:
+			var ready_choice_index := _pending_choice_index_for_current_zone()
+			if ready_choice_index >= 0:
+				var payload := _pending_choices[ready_choice_index] as Dictionary
+				_pending_choices.remove_at(ready_choice_index)
+				if not _open_choice(payload):
+					# A zone transition can land between readiness and opening.
+					# Keep the ceremony for the zone that owns its objective.
+					_pending_choices.insert(ready_choice_index, payload)
 
 func _refresh_tracker() -> void:
 	if _ui == null:
@@ -1429,7 +1513,8 @@ func _toggle_journal() -> void:
 		GameManager.ui_blocking_input = false
 		AudioManager.play("book_close")
 		return
-	if GameManager.ui_blocking_input or _choice_open:
+	if GameManager.ui_blocking_input or _choice_open \
+			or WorldInteractionManager.is_scenario_locked():
 		return
 	_journal_open = true
 	GameManager.ui_blocking_input = true
@@ -1483,18 +1568,41 @@ func release_choice_ceremony() -> void:
 ## Fallback trigger: the player talked to the choice's target NPC but the
 ## conversation tree never routed into the choice node — the ceremony still
 ## plays, just without a conversation to hand off from.
-func _open_choice(payload: Dictionary) -> void:
+func _pending_choice_index_for_current_zone() -> int:
+	var index := 0
+	while index < _pending_choices.size():
+		var payload := _pending_choices[index] as Dictionary
+		var quest_id := str((payload.get("quest", {}) as Dictionary).get("id", ""))
+		var live := dialogue_choice_payload(quest_id)
+		if live.is_empty():
+			_pending_choices.remove_at(index)
+			continue
+		var objective := live.get("objective", {}) as Dictionary
+		var objective_zone := str(objective.get("zone_id", ""))
+		if objective_zone.is_empty() or objective_zone == current_zone_id:
+			return index
+		index += 1
+	return -1
+
+
+func _open_choice(payload: Dictionary) -> bool:
 	# Re-validate against live state: the queued entry may be stale (the choice
-	# already resolved through the in-dialogue ceremony hand-off).
+	# already resolved through the in-dialogue ceremony hand-off), or may belong
+	# to the zone the player just left while another presentation deferred it.
 	var quest_id := str((payload.get("quest", {}) as Dictionary).get("id", ""))
 	var live: Dictionary = dialogue_choice_payload(quest_id)
 	if live.is_empty():
-		return
+		return true  # stale entry is intentionally consumed
+	var objective := live.get("objective", {}) as Dictionary
+	var objective_zone := str(objective.get("zone_id", ""))
+	if not objective_zone.is_empty() and objective_zone != current_zone_id:
+		return false
 	_choice_open = true
 	var view := MoralChoiceViewScript.new()
 	get_tree().root.add_child(view)
 	view.present(live)
 	view.closed.connect(func() -> void: release_choice_ceremony())
+	return true
 
 
 # ── input ─────────────────────────────────────────────────────────────────────

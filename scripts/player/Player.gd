@@ -15,6 +15,11 @@ var _lighting_sys: Node = null
 var _facing_vector := Vector2.DOWN
 var _step_timer := 0.0
 var _foot_surface := "grass"
+# Held by a vignette camera cutaway: the camera has travelled somewhere else and
+# there is nothing here to act on. Deliberately separate from
+# GameManager.ui_blocking_input, which means "a modal owns the screen" and is read
+# that way by chat, battle, cutscenes and every HUD gate.
+var _movement_locked := false
 
 func _ready() -> void:
 	_setup_shadow()
@@ -71,8 +76,13 @@ func _setup_sprite_frames() -> void:
 	anim_sprite.sprite_frames = frames
 	anim_sprite.play(_last_anim)
 
+## Suspend player movement without claiming the screen. See `_movement_locked`.
+func set_movement_locked(locked: bool) -> void:
+	_movement_locked = locked
+
+
 func _physics_process(delta: float) -> void:
-	if GameManager.ui_blocking_input:
+	if GameManager.ui_blocking_input or _movement_locked:
 		velocity = Vector2.ZERO
 		move_and_slide()
 		return

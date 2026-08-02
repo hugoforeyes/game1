@@ -70,8 +70,10 @@ func _on_party_changed(_npc_id: String) -> void:
 
 func _process(_delta: float) -> void:
 	# The column belongs to the exploration HUD — hide it behind any blocking
-	# screen (dialogue, journal, battle, pause...), exactly like the shortcuts.
-	_root.visible = not GameManager.ui_blocking_input
+	# screen (dialogue, journal, battle, pause...), exactly like the shortcuts,
+	# and while an off-screen vignette owns the camera.
+	_root.visible = not GameManager.ui_blocking_input \
+		and not WorldInteractionManager.is_scenario_locked()
 	# Zone changes swap who is actually following; poll the cheap id list.
 	if _current_follower_ids() != _shown_ids:
 		_rebuild()
@@ -326,7 +328,7 @@ func _on_button_gui_input(event: InputEvent, npc_id: String, button: Control) ->
 ## world's NPCs use (story stage merged with the evergreen world tree). Public so
 ## QA can drive it without synthesizing mouse events.
 func open_conversation(npc_id: String) -> void:
-	if GameManager.ui_blocking_input:
+	if GameManager.ui_blocking_input or WorldInteractionManager.is_scenario_locked():
 		return
 	AudioManager.play("ui_select")
 	var npc_data: Dictionary = PartyManager.npc_data_for(npc_id)

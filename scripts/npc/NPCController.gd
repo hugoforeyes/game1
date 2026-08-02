@@ -58,6 +58,7 @@ var _interaction_items: Array[String] = []
 var _bubble_showing: bool = false
 var _bubble_full_timer: float = 0.0
 var _bubble_cycle_expired: bool = false
+var _scripted_speech_locks: Dictionary = {}
 var _interaction_enabled: bool = false
 var _interaction_radius: float = 1.5
 var _in_interaction_range: bool = false
@@ -168,6 +169,7 @@ func _capture_actor_defaults() -> void:
 
 func _apply_normal_actor_state() -> void:
 	visible = true
+	rotation_degrees = 0.0
 	set_physics_process(true)
 	velocity = Vector2.ZERO
 	modulate = _default_modulate
@@ -199,6 +201,7 @@ func _apply_normal_actor_state() -> void:
 func _apply_hidden_actor_state() -> void:
 	_cancel_return_home()
 	_live_action_active = false
+	rotation_degrees = 0.0
 	visible = false
 	velocity = Vector2.ZERO
 	set_physics_process(false)
@@ -208,6 +211,7 @@ func _apply_hidden_actor_state() -> void:
 func _apply_corpse_actor_state() -> void:
 	_cancel_return_home()
 	_live_action_active = false
+	rotation_degrees = 0.0
 	visible = true
 	velocity = Vector2.ZERO
 	state = State.IDLE
@@ -225,6 +229,7 @@ func _apply_corpse_actor_state() -> void:
 func _apply_inactive_actor_state() -> void:
 	_cancel_return_home()
 	_live_action_active = false
+	rotation_degrees = 0.0
 	visible = true
 	velocity = Vector2.ZERO
 	state = State.IDLE
@@ -621,6 +626,9 @@ func _face_player() -> void:
 func _update_bubble_alpha(delta: float) -> void:
 	if _bubble == null:
 		return
+	if not _scripted_speech_locks.is_empty():
+		_suppress_bubble(false)
+		return
 	if _player == null or not is_instance_valid(_player):
 		_reset_bubble_cycle()
 		return
@@ -663,6 +671,23 @@ func _suppress_bubble(expire_current_cycle: bool = false) -> void:
 	_bubble_full_timer = 0.0
 	if expire_current_cycle and _bubble_showing:
 		_bubble_cycle_expired = true
+
+
+func set_scripted_speech_locked(owner_key: String, locked: bool) -> void:
+	## A vignette uses its own timed overhead bubble. Suppress this NPC's ambient
+	## proximity chatter for that authored line so two bubbles never occupy the
+	## same pixels; restore a fresh ambient cycle once the vignette releases it.
+	if owner_key.is_empty():
+		return
+	if locked:
+		_scripted_speech_locks[owner_key] = true
+		_suppress_bubble(false)
+		if _bubble != null:
+			_bubble.modulate.a = 0.0
+	else:
+		_scripted_speech_locks.erase(owner_key)
+		if _scripted_speech_locks.is_empty():
+			_reset_bubble_cycle()
 
 
 func _reset_bubble_cycle() -> void:

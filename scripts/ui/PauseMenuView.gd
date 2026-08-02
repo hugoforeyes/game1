@@ -46,7 +46,8 @@ func setup(main: Node) -> void:
 
 
 func open_menu() -> void:
-	if _open or GameManager.ui_blocking_input:
+	if _open or GameManager.ui_blocking_input \
+			or WorldInteractionManager.is_scenario_locked():
 		return
 	if _main != null and _main.has_method("is_battle_active") and _main.is_battle_active():
 		return
