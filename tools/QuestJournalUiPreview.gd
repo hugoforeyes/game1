@@ -5,6 +5,8 @@ const JournalViewScript = preload("res://scripts/ui/QuestJournalView.gd")
 
 
 func _ready() -> void:
+	# Match the authored Vietnamese preview content regardless of user preferences.
+	SettingsManager.language = "vi"
 	var backdrop := ColorRect.new()
 	backdrop.color = Color(0.08, 0.14, 0.18, 1.0)
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -25,18 +27,31 @@ func _ready() -> void:
 	assert(journal._tabs_host.get_child_count() == 3)
 	assert(journal._list_host.get_child_count() == 1)
 	assert(journal._detail_title.text == "Tiếng Gọi Từ Phương Xa")
-	assert(journal._tracked_badge.text == "ĐANG THEO DÕI")
+	assert(journal._tracked_badge.text == SettingsManager.text("journal.tracking"))
 	assert(journal._objectives_host.get_child_count() >= 3)
 	var objective_texts := _objective_texts(journal._objectives_host)
 	assert(objective_texts[0] == "Thu thập 4 mảnh tín hiệu")
-	assert(objective_texts[1] == "Tìm lối vào khu vực bị lãng quên")
+	assert(objective_texts[1].ends_with("2 / 4"))
+	assert(objective_texts[2] == "Tìm lối vào khu vực bị lãng quên")
 	assert(journal._hints_host.get_child_count() >= 3)
 	assert(journal._basic_rewards_host.get_child_count() == 1)
 	assert(journal._bonus_rewards_host.get_child_count() == 0)
-	assert(journal._track_button_label.text == "ĐANG THEO DÕI")
+	assert(journal._track_button_label.text == SettingsManager.text("journal.tracking"))
 
+	if DisplayServer.get_name() == "headless":
+		print("[QuestJournalUiPreview] layout passed")
+		get_tree().quit()
+		return
 	var output := "res://assets/ui/quest_journal_v2/preview.png"
-	get_viewport().get_texture().get_image().save_png(ProjectSettings.globalize_path(output))
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--preview="):
+			output = argument.trim_prefix("--preview=")
+	await RenderingServer.frame_post_draw
+	var error := get_viewport().get_texture().get_image().save_png(ProjectSettings.globalize_path(output))
+	if error != OK:
+		push_error("[QuestJournalUiPreview] cannot save %s" % output)
+		get_tree().quit(1)
+		return
 	print("[QuestJournalUiPreview] wrote %s" % output)
 	get_tree().quit()
 

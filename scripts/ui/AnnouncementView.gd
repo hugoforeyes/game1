@@ -138,9 +138,10 @@ func _content_for(kind: String, payload: Dictionary) -> Dictionary:
 			}
 		"quest_complete":
 			var xp := int((quest.get("reward", {}) as Dictionary).get("xp", 0))
+			var ending := str(quest.get("completion_text", "")).strip_edges()
 			return {
 				"title": str(quest.get("title", "Nhiệm vụ")),
-				"subtitle": "Nhiệm vụ đã hoàn thành xuất sắc.",
+				"subtitle": ending if not ending.is_empty() else SettingsManager.text("journal.complete"),
 				"meta": "+%d KN cho cả đội" % xp if xp > 0 else "",
 			}
 		"hint":

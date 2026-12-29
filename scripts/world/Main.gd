@@ -2098,7 +2098,7 @@ func _spawn_item_pickups(tile_context: Dictionary, only_item_id: String = "") ->
 			if tile == Vector2i(-1, -1):
 				continue
 			used["%s:%s" % [tile.x, tile.y]] = true
-			var pickup_id := "%s:%s:%d" % [zone_id, item_id, n]
+			var pickup_id := ChapterFlow.progress_key("%s:%s:%d" % [zone_id, item_id, n])
 			if item_hidden or GameManager.is_item_pickup_collected(pickup_id):
 				continue
 			# A reveal can be replayed by local state reconciliation; never create a

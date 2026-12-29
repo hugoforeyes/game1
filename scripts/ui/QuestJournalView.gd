@@ -6,6 +6,7 @@ extends Control
 
 signal close_requested
 signal track_requested(quest_id: String)
+signal action_requested(quest_id: String, objective_id: String)
 
 const COMPONENT_DIR := "res://assets/ui/quest_journal_v1/components/"
 const V2_DIR := "res://assets/ui/quest_journal_v2/"
@@ -15,7 +16,7 @@ const DEFAULT_BANNER := "res://assets/ui/quest_journal_v2/hero_banner_default.pn
 const CANVAS_SCALE := 2.0
 
 const CATEGORY_IDS := ["active", "side", "completed"]
-const CATEGORY_LABELS := ["Chính", "Phụ", "Xong"]
+const CATEGORY_LABELS := ["journal.main_tab", "journal.side_tab", "journal.done_tab"]
 const LIST_PAGE_SIZE := 6
 
 # Native 960x540 typography, tuned against InventoryManager's readable scale.
@@ -86,8 +87,13 @@ var _detail_title: Label
 var _detail_summary: Label
 var _detail_meta: Label
 var _tracked_badge: Label
+var _history_scroll: ScrollContainer
+var _history_hint: Label
 var _objectives_host: Control
 var _hints_host: Control
+var _close_button: Control
+var _action_button: Control
+var _action_label: Label
 
 var _basic_rewards_host: Control
 var _bonus_rewards_host: Control
@@ -102,6 +108,7 @@ var _detail_meta_host: Control
 # _canvas centers that composition inside wider viewports; only the dim
 # backdrop stays truly full-screen.
 var _canvas: Control
+var _dim: ColorRect
 
 
 func _scaled_vec(value: Vector2) -> Vector2:
@@ -121,13 +128,23 @@ func _scaled_int(value: float) -> int:
 
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_canvas = Control.new()
 	_canvas.position = ((get_viewport_rect().size - Vector2(960, 540)) * 0.5).floor()
 	_canvas.size = Vector2(960, 540)
 	_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_static_ui()
+	SettingsManager.language_changed.connect(_on_language_changed)
+
+
+func _on_language_changed(_language: String) -> void:
+	var context := _context_label.text
+	_clear(_canvas)
+	_build_static_ui()
+	_context_label.text = context
+	if visible:
+		_render()
 
 
 func set_data(
@@ -136,26 +153,45 @@ func set_data(
 		hint_data: Dictionary,
 		tracked_id: String,
 		context_text: String,
+		focus_tracked: bool = false,
 ) -> void:
 	quests = quest_data
 	quest_states = state_data
 	revealed_hints = hint_data
 	tracked_quest_id = tracked_id
 	_context_label.text = context_text
+	if focus_tracked:
+		category_index = 0
+		selected_index = -1
+		for index in range(quests.size()):
+			var quest: Dictionary = quests[index] as Dictionary
+			if str(quest.get("id", "")) == tracked_id and str(_state_of(quest).get("state")) == "active":
+				category_index = 1 if str(quest.get("type", "side")) == "side" else 0
+				selected_index = index
+				break
 	_rebuild_visible_indices()
 	_render()
 
 
 func handle_input(event: InputEvent) -> bool:
+	if event is InputEventKey and event.pressed and not event.echo \
+			and (event.physical_keycode == KEY_F or event.keycode == KEY_F) and _action_button.visible:
+		_request_action()
+		return true
 	if event.is_action_pressed("ui_cancel"):
 		close_requested.emit()
 		return true
+	if event.is_action_pressed("ui_page_up") or event.is_action_pressed("ui_page_down"):
+		var step := -1 if event.is_action_pressed("ui_page_up") else 1
+		_history_scroll.scroll_vertical += step * maxi(1, int(_history_scroll.size.y) - 24)
+		return true
 	if event.is_action_pressed("ui_left") or event.is_action_pressed("ui_right"):
 		var direction := -1 if event.is_action_pressed("ui_left") else 1
-		category_index = posmod(category_index + direction, CATEGORY_IDS.size())
-		AudioManager.play("book_flip")
-		_rebuild_visible_indices()
-		_render()
+		for offset in range(1, CATEGORY_IDS.size()):
+			var target := posmod(category_index + direction * offset, CATEGORY_IDS.size())
+			if _count_for_category(CATEGORY_IDS[target]) > 0:
+				_select_category(target)
+				break
 		return true
 	if event.is_action_pressed("ui_up") or event.is_action_pressed("ui_down"):
 		if not visible_indices.is_empty():
@@ -168,14 +204,61 @@ func handle_input(event: InputEvent) -> bool:
 			_render()
 		return true
 	if event.is_action_pressed("ui_accept"):
-		var selected := _selected_quest()
-		if not selected.is_empty() and str(_state_of(selected).get("state", "inactive")) != "completed":
-			tracked_quest_id = str(selected.get("id", ""))
-			AudioManager.play("ui_confirm")
-			track_requested.emit(tracked_quest_id)
-			_render()
+		_track_selected()
 		return true
 	return false
+
+
+func _select_category(index: int) -> void:
+	if index == category_index or _count_for_category(CATEGORY_IDS[index]) == 0:
+		return
+	category_index = index
+	AudioManager.play("book_flip")
+	_rebuild_visible_indices()
+	_render()
+
+
+func _track_selected() -> void:
+	var selected := _selected_quest()
+	if selected.is_empty() or str(_state_of(selected).get("state", "inactive")) != "active":
+		return
+	tracked_quest_id = str(selected.get("id", ""))
+	AudioManager.play("ui_confirm")
+	track_requested.emit(tracked_quest_id)
+	_render()
+
+
+func _request_action() -> void:
+	var selected := _selected_quest()
+	var index := int(_state_of(selected).get("objective_index", -1))
+	var objectives := selected.get("objectives", []) as Array
+	if index >= 0 and index < objectives.size():
+		action_requested.emit(str(selected.get("id", "")), str(objectives[index].get("id", "")))
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not (event is InputEventMouseButton) or not event.pressed:
+		return
+	if event.button_index != MOUSE_BUTTON_LEFT:
+		return
+	var point: Vector2 = get_global_transform() * event.position
+	if _close_button.get_global_rect().has_point(point):
+		close_requested.emit()
+	elif _action_button.visible and _action_button.get_global_rect().has_point(point):
+		_request_action()
+	elif _track_button.get_global_rect().has_point(point):
+		_track_selected()
+	else:
+		for tab in _tabs_host.get_children():
+			if tab.get_global_rect().has_point(point):
+				_select_category(tab.get_index())
+				return
+		for row in _list_host.get_children():
+			if row.has_meta("quest_index") and row.get_global_rect().has_point(point):
+				selected_index = int(row.get_meta("quest_index"))
+				AudioManager.play("ui_move")
+				_render()
+				return
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -191,11 +274,13 @@ func _build_static_ui() -> void:
 
 
 func _build_backdrop() -> void:
-	var dim := ColorRect.new()
-	dim.color = Color(0.004, 0.006, 0.010, 0.97)
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	add_child(dim)
-	add_child(_canvas)
+	if _dim == null:
+		_dim = ColorRect.new()
+		_dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_dim.color = Color(0.004, 0.006, 0.010, 0.97)
+		_dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		add_child(_dim)
+		add_child(_canvas)
 	# Vertical depth gradient across the whole canvas.
 	_add_gradient(_canvas, Rect2(0, 0, 480, 270),
 			Color(0.045, 0.058, 0.080, 1.0), Color(0.012, 0.016, 0.026, 1.0), true)
@@ -249,19 +334,19 @@ func _build_header() -> void:
 	# Title medallion.
 	_build_medallion(Rect2(12, 10, 26, 26), "icon_journal.png")
 	# Title + subtitle.
-	var title := _place_label(UiKit.make_title("NHẬT KÝ NHIỆM VỤ", FONT_HEADER, C_GOLD), Rect2(46, 8, 220, 20))
+	var title := _place_label(UiKit.make_title(SettingsManager.text("journal.title"), FONT_HEADER, C_GOLD), Rect2(46, 8, 220, 20))
 	_canvas.add_child(title)
-	_canvas.add_child(_place_label(UiKit.make_label("HỒ SƠ HÀNH TRÌNH", FONT_HEADER_SUB, C_TEXT_DIM), Rect2(47, 27, 140, 9)))
+	_canvas.add_child(_place_label(UiKit.make_label(SettingsManager.text("journal.subtitle"), FONT_HEADER_SUB, C_TEXT_DIM), Rect2(47, 27, 140, 9)))
 	# Chapter context (right aligned, before the close button).
 	_context_label = _place_label(UiKit.make_label("", FONT_CONTEXT, C_TEXT_DIM), Rect2(250, 16, 192, 12))
 	_context_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_canvas.add_child(_context_label)
 	# Close button.
-	var close_button := _make_button_shell(Rect2(450, 11, 21, 21), false)
-	_canvas.add_child(close_button)
+	_close_button = _make_button_shell(Rect2(450, 11, 21, 21), false)
+	_canvas.add_child(_close_button)
 	var close_glyph := _place_label(UiKit.make_label("X", FONT_CLOSE, C_TEXT), Rect2(0, -1, 21, 21))
 	close_glyph.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	close_button.add_child(close_glyph)
+	_close_button.add_child(close_glyph)
 	# Header underline with a centred jewelled divider ornament.
 	_add_rect(_canvas, Rect2(10, 40, 461, 1), Color(0.97, 0.74, 0.30, 0.42))
 	_add_rect(_canvas, Rect2(10, 41, 461, 1), Color(0.0, 0.0, 0.0, 0.35))
@@ -277,10 +362,10 @@ func _build_header() -> void:
 func _build_list_panel() -> void:
 	var rect := Rect2(9, 45, 138, 213)
 	_build_panel(rect)
-	_panel_caption(Rect2(14, 49, 128, 12), "DANH MỤC")
+	_panel_caption(Rect2(14, 49, 128, 12), SettingsManager.text("journal.categories"))
 	_tabs_host = _spawn_host(Rect2(14, 63, 128, 30))
 	# List sub-header with live count.
-	_section_label(Rect2(15, 96, 90, 10), "DANH SÁCH")
+	_section_label(Rect2(15, 96, 90, 10), SettingsManager.text("journal.list"))
 	_list_count_label = _place_label(UiKit.make_label("", FONT_META, C_GOLD), Rect2(95, 96, 47, 10))
 	_list_count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_canvas.add_child(_list_count_label)
@@ -337,12 +422,23 @@ func _build_detail_panel() -> void:
 	_add_rect(_canvas, Rect2(156, 135, 198, 1), C_LINE)
 
 	# Objectives.
-	_section_label(Rect2(157, 139, 120, 11), "MỤC TIÊU")
-	_objectives_host = _spawn_host(Rect2(157, 153, 197, 55))
-	_objectives_host.clip_contents = true
+	_section_label(Rect2(157, 139, 100, 11), SettingsManager.text("journal.history"))
+	_history_hint = _place_label(UiKit.make_label(SettingsManager.text("journal.scroll"), FONT_META, C_TEXT_DIM), Rect2(260, 139, 94, 11))
+	_history_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_canvas.add_child(_history_hint)
+	_history_scroll = ScrollContainer.new()
+	_history_scroll.position = _scaled_vec(Vector2(157, 153))
+	_history_scroll.size = _scaled_vec(Vector2(197, 98))
+	_history_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_history_scroll.get_v_scroll_bar().focus_mode = Control.FOCUS_NONE
+	_canvas.add_child(_history_scroll)
+	_objectives_host = Control.new()
+	_objectives_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_objectives_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_history_scroll.add_child(_objectives_host)
 
 	# Field hint card.
-	_hints_host = _spawn_host(Rect2(156, 211, 198, 24))
+	_hints_host = _spawn_host(Rect2(156, 227, 198, 24))
 	_hints_host.clip_contents = true
 
 
@@ -350,11 +446,17 @@ func _build_detail_panel() -> void:
 func _build_rewards_panel() -> void:
 	var rect := Rect2(363, 45, 108, 213)
 	_build_panel(rect)
-	_panel_caption(Rect2(368, 49, 98, 12), "PHẦN THƯỞNG")
+	_panel_caption(Rect2(368, 49, 98, 12), SettingsManager.text("journal.rewards"))
 
 	# Unified reward rows: icon + readable item name + amount.
 	_basic_rewards_host = _spawn_host(Rect2(370, 72, 96, 150))
 	_bonus_rewards_host = _spawn_host(Rect2(370, 72, 96, 150))
+
+	_action_button = _make_button_shell(Rect2(368, 204, 98, 22), false)
+	_action_label = _place_label(UiKit.make_label_strong("", FONT_BODY, C_CYAN), Rect2(1, 1, 96, 20))
+	_action_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_action_button.add_child(_action_label)
+	_canvas.add_child(_action_button)
 
 	# Track button.
 	_track_button = Control.new()
@@ -405,10 +507,12 @@ func _rebuild_visible_indices() -> void:
 				include = state == "completed"
 		if include:
 			visible_indices.append(index)
-	if visible_indices.is_empty() and category_index != 0:
-		category_index = 0
-		_rebuild_visible_indices()
-		return
+	if visible_indices.is_empty():
+		for index in range(CATEGORY_IDS.size()):
+			if _count_for_category(CATEGORY_IDS[index]) > 0:
+				category_index = index
+				_rebuild_visible_indices()
+				return
 	if not visible_indices.has(selected_index):
 		selected_index = visible_indices[0] if not visible_indices.is_empty() else -1
 
@@ -439,7 +543,7 @@ func _render_tabs() -> void:
 			if count > 0:
 				_add_round_count_badge(tab, count, Vector2(cx + 9.0, 3.0))
 			var label := _place_label(
-					UiKit.make_label(CATEGORY_LABELS[index], FONT_TAB, C_GOLD if selected else C_TEXT_DIM),
+					UiKit.make_label(SettingsManager.text(CATEGORY_LABELS[index]), FONT_TAB, C_GOLD if selected else C_TEXT_DIM),
 					Rect2(0, 20, tab_w, 11))
 			label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			tab.add_child(label)
@@ -451,7 +555,7 @@ func _render_tabs() -> void:
 			if count > 0:
 				_add_count_badge(tab, count, Vector2(tab_w - 11, 2))
 			var label := _place_label(
-					UiKit.make_label(CATEGORY_LABELS[index], FONT_TAB, C_GOLD if selected else C_TEXT_DIM),
+					UiKit.make_label(SettingsManager.text(CATEGORY_LABELS[index]), FONT_TAB, C_GOLD if selected else C_TEXT_DIM),
 					Rect2(0, 19, tab_w, 11))
 			label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			tab.add_child(label)
@@ -461,7 +565,7 @@ func _render_list() -> void:
 	_clear(_list_host)
 	_list_count_label.text = "%d" % visible_indices.size()
 	if visible_indices.is_empty():
-		var empty := _place_label(UiKit.make_label("Không có nhiệm vụ", FONT_BODY, C_TEXT_DIM), Rect2(6, 30, 118, 20))
+		var empty := _place_label(UiKit.make_label(SettingsManager.text("journal.empty"), FONT_BODY, C_TEXT_DIM), Rect2(6, 30, 118, 20))
 		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_list_host.add_child(empty)
 		_page_label.text = ""
@@ -475,6 +579,7 @@ func _render_list() -> void:
 		var quest: Dictionary = quests[quest_index] as Dictionary
 		var selected := quest_index == selected_index
 		var row := _make_row(Rect2(0, row_index * 22.0, 130, 22), selected)
+		row.set_meta("quest_index", quest_index)
 		_list_host.add_child(row)
 		row.add_child(_make_icon_plate(_quest_icon_file(quest), Rect2(6, 4, 13, 13), selected))
 		var title := _place_label(UiKit.make_label(str(quest.get("title", "")), FONT_LIST_TITLE, C_TEXT if not selected else C_GOLD), Rect2(24, 2, 90, 10))
@@ -484,17 +589,22 @@ func _render_list() -> void:
 		var giver: Dictionary = quest.get("giver", {}) as Dictionary
 		var location := _quest_location_label(quest, giver)
 		var status_pair := _quest_state_label(quest)
-		var subtitle_text: String = location if not location.is_empty() and location != "Không rõ" else str(status_pair[0])
+		var subtitle_text: String = location if not location.is_empty() and location != SettingsManager.text("journal.unknown") else str(status_pair[0])
 		var subtitle := _place_label(UiKit.make_label(subtitle_text, FONT_LIST_META, status_pair[1]), Rect2(24, 9, 92, 8))
 		subtitle.clip_text = true
 		subtitle.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		row.add_child(subtitle)
 		_add_status_mark(row, quest, Rect2(118, 5, 10, 10))
 	var page_count := ceili(float(visible_indices.size()) / float(LIST_PAGE_SIZE))
-	_page_label.text = "Trang %d / %d" % [page + 1, maxi(1, page_count)] if page_count > 1 else ""
+	_page_label.text = SettingsManager.text("journal.page") % [page + 1, maxi(1, page_count)] if page_count > 1 else ""
 
 
 func _render_detail() -> void:
+	_action_button.visible = false
+	_history_scroll.scroll_vertical = 0
+	_history_scroll.size.y = _scaled_value(98)
+	_history_hint.visible = false
+	_objectives_host.custom_minimum_size = Vector2.ZERO
 	_clear(_objectives_host)
 	_clear(_hints_host)
 	_clear(_basic_rewards_host)
@@ -503,11 +613,11 @@ func _render_detail() -> void:
 	var quest := _selected_quest()
 	if quest.is_empty():
 		_detail_type.text = ""
-		_detail_title.text = "Chưa chọn nhiệm vụ"
+		_detail_title.text = SettingsManager.text("journal.select")
 		_detail_summary.text = ""
 		_tracked_badge.text = ""
 		_hero_image.texture = _banner_or_default({})
-		_track_button_label.text = "Theo dõi"
+		_track_button_label.text = SettingsManager.text("journal.track")
 		return
 	var state := _state_of(quest)
 	var state_name := str(state.get("state", "inactive"))
@@ -515,96 +625,137 @@ func _render_detail() -> void:
 	var giver: Dictionary = quest.get("giver", {}) as Dictionary
 	var is_tracked := quest_id == tracked_quest_id
 	var type_pair: Dictionary = {
-		"main": "CHÍNH TUYẾN", "side": "NHIỆM VỤ PHỤ", "hidden": "NHIỆM VỤ ẨN",
+		"main": SettingsManager.text("journal.main"), "side": SettingsManager.text("journal.side"), "hidden": SettingsManager.text("journal.hidden"),
 	}
-	_detail_type.text = type_pair.get(str(quest.get("type", "side")), "NHIỆM VỤ")
+	_detail_type.text = type_pair.get(str(quest.get("type", "side")), SettingsManager.text("journal.quest"))
 	_detail_type.add_theme_color_override("font_color", _type_color(str(quest.get("type", "side"))))
 	_detail_title.text = str(quest.get("title", ""))
-	_detail_summary.text = str(quest.get("summary", ""))
+	var summary := str(quest.get("summary", ""))
+	var current_index := int(state.get("objective_index", 0))
+	var objectives := quest.get("objectives", []) as Array
+	if state_name == "active" and current_index >= 0 and current_index < objectives.size():
+		var lead_in := str(objectives[current_index].get("narrative_lead_in", "")).strip_edges()
+		if not lead_in.is_empty():
+			summary = lead_in
+	_detail_summary.text = summary
 	# Location pin + label.
 	_detail_meta_host.add_child(_make_art("icon_hidden.png", Rect2(0, 0, 8, 8)))
-	_detail_meta = _place_label(UiKit.make_label("Khu vực: %s" % _quest_location_label(quest, giver), FONT_META, Color(C_GOLD, 0.80)), Rect2(11, 0, 187, 9))
+	_detail_meta = _place_label(UiKit.make_label(SettingsManager.text("journal.area") % _quest_location_label(quest, giver), FONT_META, Color(C_GOLD, 0.80)), Rect2(11, 0, 187, 9))
+	_detail_meta.clip_text = true
+	_detail_meta.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_detail_meta_host.add_child(_detail_meta)
 	var state_pair := _quest_state_label(quest)
 	if state_name == "completed":
-		_tracked_badge.text = "ĐÃ HOÀN THÀNH"
+		_tracked_badge.text = SettingsManager.text("journal.complete")
 		_tracked_badge.add_theme_color_override("font_color", C_GREEN)
 	else:
-		_tracked_badge.text = "ĐANG THEO DÕI" if is_tracked else state_pair[0]
+		_tracked_badge.text = SettingsManager.text("journal.tracking") if is_tracked else state_pair[0]
 		_tracked_badge.add_theme_color_override("font_color", C_GREEN if is_tracked else state_pair[1])
 	_hero_image.texture = _banner_or_default(quest)
-	_render_objectives(quest, state, state_name)
+	var action := QuestManager.journal_action(quest)
+	_action_button.visible = not action.is_empty()
+	if _action_button.visible:
+		_action_label.text = "F  ·  " + SettingsManager.text(action)
 	_render_hints(quest, state, state_name)
+	_render_objectives(quest, state, state_name)
 	_render_rewards(quest)
 	var on_plate := _has_ornament("button_plate.png")
 	var c_active := Color(0.08, 0.26, 0.07) if on_plate else C_GREEN
 	var c_idle := Color(0.22, 0.13, 0.03) if on_plate else C_TEXT
 	if state_name == "completed":
-		_track_button_label.text = "ĐÃ HOÀN THÀNH"
+		_track_button_label.text = SettingsManager.text("journal.complete")
 		_track_button_label.add_theme_color_override("font_color", c_active)
 	else:
-		_track_button_label.text = "ĐANG THEO DÕI" if is_tracked else "THEO DÕI"
+		_track_button_label.text = SettingsManager.text("journal.tracking") if is_tracked else SettingsManager.text("journal.track")
 		_track_button_label.add_theme_color_override("font_color", c_active if is_tracked else c_idle)
 
 
 func _render_objectives(quest: Dictionary, state: Dictionary, state_name: String) -> void:
 	var objectives: Array = quest.get("objectives", []) as Array
-	var current_index := int(state.get("objective_index", 0))
-	if objectives.is_empty():
-		_objectives_host.add_child(_place_label(UiKit.make_label("Chưa có mục tiêu.", FONT_BODY, C_TEXT_DIM), Rect2(16, 2, 170, 12)))
-		return
 	var completed := state_name == "completed"
-	var latest_index := objectives.size() - 1 if completed else clampi(current_index, 0, objectives.size() - 1)
-	var visible_indices: Array[int] = []
-	for index in range(latest_index, -1, -1):
-		visible_indices.append(index)
-		if visible_indices.size() >= 3:
-			break
+	var cursor := clampi(int(state.get("objective_index", 0)), 0, objectives.size())
 	var y := 0.0
-	for row_index in range(visible_indices.size()):
-		var index := visible_indices[row_index]
+	if completed:
+		cursor = objectives.size()
+		var ending := str(quest.get("completion_text", "")).strip_edges()
+		var reward = quest.get("reward")
+		var memory := str(reward.get("lore_text", "")).strip_edges() if reward is Dictionary else ""
+		if not memory.is_empty() and memory != ending:
+			ending = (ending + "\n" + memory).strip_edges()
+		if not ending.is_empty():
+			y = _history_entry(y, SettingsManager.text("journal.outcome"), ending, C_GOLD)
+	elif cursor < objectives.size() and objectives[cursor] is Dictionary:
+		var current := objectives[cursor] as Dictionary
+		# An objective's update is the AFTERMATH, often revealing the next twist.
+		# Only the instruction and live count are safe until it is completed.
+		y = _history_entry(y, str(current.get("description", "")), _progress_text(quest, current, state), C_AMBER)
+	for index in range(cursor - 1, -1, -1):
 		if not (objectives[index] is Dictionary):
 			continue
-		var objective: Dictionary = objectives[index] as Dictionary
-		var done := completed or index < current_index
-		var active := not completed and index == clampi(current_index, 0, objectives.size() - 1)
-		var description := str(objective.get("description", ""))
-		var line_width := 180.0
-		var text_color := C_TEXT if active else Color(C_GREEN, 0.90) if done else Color(C_TEXT, 0.50)
-		# Objectives always render on a SINGLE line — the font shrinks just enough so the
-		# full text fits, so there is never a wrapped second line or phantom gap.
-		var font_choices := ([FONT_OBJECTIVE_ACTIVE, FONT_OBJECTIVE, FONT_OBJECTIVE_SMALL] if active
-				else [FONT_OBJECTIVE, FONT_OBJECTIVE_SMALL])
-		var objective_font := _fit_single_line_font(description, font_choices, line_width)
-		var row_height := 15.0
-		# Connector spine.
-		if row_index < visible_indices.size() - 1:
-			_add_rect(_objectives_host, Rect2(5, y + 11, 1, row_height - 6), Color(C_GOLD_DIM, 0.45 if done else 0.28))
-		var node_color := C_GREEN if done else C_AMBER if active else Color(C_TEXT_DIM, 0.85)
-		# Node halo + ring.
-		_add_diamond(_objectives_host, Vector2(5.5, y + 5.5), 5.0 if active else 4.0, Color(node_color, 0.16))
-		_add_diamond_outline(_objectives_host, Vector2(5.5, y + 5.5), 4.0, node_color)
-		if done:
-			_add_check_mark(_objectives_host, Vector2(2.3, y + 2.5), node_color)
-		elif active:
-			_add_diamond(_objectives_host, Vector2(5.5, y + 5.5), 2.0, node_color)
-		else:
-			_add_disc(_objectives_host, Vector2(5.5, y + 5.5), 1.5, node_color)
-		var line := _place_label(UiKit.make_label(description, objective_font, text_color), Rect2(15, y, line_width, 13), VERTICAL_ALIGNMENT_TOP)
-		line.clip_text = true
-		line.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		_objectives_host.add_child(line)
-		y += row_height
-	if y <= 46.0:
-		var older_count := maxi(0, latest_index + 1 - visible_indices.size())
-		var future_count := maxi(0, objectives.size() - latest_index - 1)
-		var note_text := ""
-		if older_count > 0:
-			note_text = "+%d bước trước đó" % older_count
-		elif future_count > 0:
-			note_text = "+%d bước tiếp theo" % future_count
-		if not note_text.is_empty():
-			_objectives_host.add_child(_place_label(UiKit.make_label(note_text, FONT_NOTE, C_TEXT_DIM), Rect2(15, y, 170, 8)))
+		var objective := objectives[index] as Dictionary
+		if QuestManager.objective_was_skipped(state, objective, index):
+			continue
+		var heading := str(objective.get("description", "")).strip_edges()
+		var detail := str(objective.get("journal_update", "")).strip_edges()
+		var color := C_GREEN
+		if str(objective.get("kind", "")) == "choice":
+			var selected := str((state.get("choices", {}) as Dictionary).get(str(objective.get("id", "")), ""))
+			for option in objective.get("options", []) as Array:
+				if not (option is Dictionary) or selected.is_empty() or str(option.get("id", "")) != selected:
+					continue
+				var caption := str(option.get("label", "")).strip_edges()
+				if not caption.is_empty():
+					heading = SettingsManager.text("journal.choice") % caption
+				var outcome := str(option.get("consequence_text", "")).strip_edges()
+				if not outcome.is_empty():
+					detail = outcome
+				color = C_PURPLE
+				break
+		y = _history_entry(y, heading, detail if detail != heading else "", color)
+	if y == 0.0:
+		y = _history_line(y, SettingsManager.text("journal.no_goal"), FONT_BODY, C_TEXT_DIM)
+	_objectives_host.custom_minimum_size.y = _scaled_value(y)
+	_history_hint.visible = _objectives_host.custom_minimum_size.y > _history_scroll.size.y
+
+
+func _progress_text(quest: Dictionary, objective: Dictionary, state: Dictionary) -> String:
+	var need := maxi(1, int(objective.get("count", 1)))
+	if str(objective.get("kind", "")) in ["collect", "deliver"]:
+		var item := InventoryManager.quest_item_by_id(
+			str(objective.get("item_id", objective.get("item_ref", ""))), str(quest.get("id", "")))
+		if not item.is_empty():
+			var owned := InventoryManager.count_of(str(item.get("id", "")))
+			return "%s  ·  %d / %d" % [str(item.get("name", SettingsManager.text("journal.item"))), owned, need]
+	if need > 1:
+		return "%s  ·  %d / %d" % [SettingsManager.text("journal.progress"), int(state.get("progress", 0)), need]
+	return ""
+
+
+func _history_entry(y: float, heading: String, detail: String, color: Color) -> float:
+	var start := y
+	var center := Vector2(5.5, y + 4.5)
+	_add_diamond(_objectives_host, center, 5.0, Color(color, 0.16))
+	_add_diamond_outline(_objectives_host, center, 4.0, color)
+	if color == C_GREEN:
+		_add_check_mark(_objectives_host, Vector2(2.3, y + 1.5), color)
+	else:
+		_add_diamond(_objectives_host, center, 2.0, color)
+	y = _history_line(y, heading, FONT_OBJECTIVE_ACTIVE, C_TEXT if color == C_AMBER else color)
+	if not detail.is_empty():
+		y = _history_line(y + 1.0, detail, FONT_OBJECTIVE, C_AMBER if color == C_AMBER else Color(C_TEXT, 0.88))
+	if y > start + 10:
+		_add_rect(_objectives_host, Rect2(5, start + 10, 1, y - start - 10), Color(color, 0.30))
+	return y + 5.0
+
+
+func _history_line(y: float, content: String, font_size: int, color: Color) -> float:
+	var line := UiKit.make_label("", font_size, color)
+	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_objectives_host.add_child(line)
+	_place_label(line, Rect2(15, y, 171, 1), VERTICAL_ALIGNMENT_TOP)
+	line.text = content
+	line.size.y = line.get_minimum_size().y
+	return y + ceilf(line.size.y / CANVAS_SCALE)
 
 
 func _render_hints(quest: Dictionary, state: Dictionary, state_name: String) -> void:
@@ -612,6 +763,7 @@ func _render_hints(quest: Dictionary, state: Dictionary, state_name: String) -> 
 	var revealed := _latest_hint_text(quest, state, state_name)
 	if revealed.is_empty():
 		return
+	_history_scroll.size.y = _scaled_value(71)
 	# Card chrome.
 	_add_rect(_hints_host, Rect2(0, 0, 198, 24), Color(0.035, 0.060, 0.062, 0.42))
 	_add_rect(_hints_host, Rect2(0, 0, 2, 24), Color(C_CYAN, 0.85))
@@ -619,7 +771,7 @@ func _render_hints(quest: Dictionary, state: Dictionary, state_name: String) -> 
 	_add_rect(_hints_host, Rect2(0, 23, 198, 1), Color(0.0, 0.0, 0.0, 0.35))
 	_hints_host.add_child(_make_art("icon_hint.png", Rect2(6, 5, 11, 11)))
 
-	var label_text := "Gợi ý: %s" % revealed
+	var label_text := SettingsManager.text("journal.hint") % revealed
 	var hint_font := FONT_NOTE if label_text.length() > 82 else FONT_META
 	var hint := _place_label(UiKit.make_label(label_text, hint_font, C_CYAN), Rect2(22, 2, 172, 20), VERTICAL_ALIGNMENT_TOP)
 	_allow_wrapped_text(hint, 2)
@@ -662,7 +814,7 @@ func _real_reward_entries(quest: Dictionary) -> Array[Dictionary]:
 	var quest_id := str(quest.get("id", ""))
 	var seen_items := {}
 	var reward_item := InventoryManager.reward_item_for(quest_id)
-	if not reward_item.is_empty():
+	if not reward_item.is_empty() and not InventoryManager.has_reward_rule(reward_item, quest_id):
 		entries.append({"glyph": "item", "name": _reward_item_name(reward_item), "amount": "", "item": reward_item})
 		seen_items[str(reward_item.get("id", ""))] = true
 
@@ -680,9 +832,8 @@ func _real_reward_entries(quest: Dictionary) -> Array[Dictionary]:
 			var rule: Dictionary = raw_rule as Dictionary
 			if str(rule.get("mode", "")) != "quest_reward":
 				continue
-			var rule_quest := str(rule.get("quest_id", item.get("quest_id", "")))
-			var item_quests: Array = item.get("quest_ids", []) as Array
-			if rule_quest != quest_id and not item_quests.has(quest_id):
+			var rule_quest := str(rule.get("quest_id", ""))
+			if rule_quest not in ["", quest_id] or not InventoryManager._item_matches_quest(item, quest_id):
 				continue
 			best_count = maxi(best_count, maxi(1, int(rule.get("count", 1))))
 		if best_count > 0:
@@ -702,7 +853,7 @@ func _reward_item_name(item: Dictionary) -> String:
 		return name
 	var item_id := str(item.get("id", ""))
 	if item_id.is_empty():
-		return "Vật phẩm"
+		return SettingsManager.text("journal.item")
 	return item_id.replace("_", " ").capitalize()
 
 
@@ -736,12 +887,12 @@ func _type_color(quest_type: String) -> Color:
 func _quest_state_label(quest: Dictionary) -> Array:
 	var state := str(_state_of(quest).get("state", "inactive"))
 	if state == "completed":
-		return ["Đã hoàn thành", C_GREEN]
+		return [SettingsManager.text("journal.complete"), C_GREEN]
 	if str(quest.get("type", "")) == "hidden":
-		return ["Nhiệm vụ ẩn", C_PURPLE]
+		return [SettingsManager.text("journal.hidden"), C_PURPLE]
 	if state == "active":
-		return ["Đang thực hiện", C_AMBER]
-	return ["Chưa bắt đầu", Color(C_TEXT, 0.60)]
+		return [SettingsManager.text("journal.active"), C_AMBER]
+	return [SettingsManager.text("journal.inactive"), Color(C_TEXT, 0.60)]
 
 
 func _status_mark(quest: Dictionary) -> Array:
@@ -795,6 +946,17 @@ func _count_for_category(category: String) -> int:
 
 
 func _quest_location_label(quest: Dictionary, giver: Dictionary) -> String:
+	var state := _state_of(quest)
+	var index := int(state.get("objective_index", 0))
+	var objectives: Array = quest.get("objectives", []) as Array
+	if str(state.get("state", "")) == "active" and index >= 0 and index < objectives.size() and objectives[index] is Dictionary:
+		var target := objectives[index] as Dictionary
+		var target_name := str(target.get("zone_name", "")).strip_edges()
+		if not target_name.is_empty():
+			return target_name
+		var target_id := str(target.get("zone_id", "")).strip_edges()
+		if not target_id.is_empty() and target_id != str(giver.get("zone_id", "")):
+			return _zone_label(target_id)
 	for key in ["zone_name", "location_name", "location", "area_name", "display_zone"]:
 		var value := str(giver.get(key, "")).strip_edges()
 		if not value.is_empty():
@@ -805,11 +967,14 @@ func _quest_location_label(quest: Dictionary, giver: Dictionary) -> String:
 			return value
 	var zone_id := str(giver.get("zone_id", "")).strip_edges()
 	if zone_id.is_empty():
-		var objectives: Array = quest.get("objectives", []) as Array
 		if not objectives.is_empty() and objectives[0] is Dictionary:
 			zone_id = str((objectives[0] as Dictionary).get("zone_id", "")).strip_edges()
 	if zone_id.is_empty():
-		return "Không rõ"
+		return SettingsManager.text("journal.unknown")
+	return _zone_label(zone_id)
+
+
+func _zone_label(zone_id: String) -> String:
 	for zone in ChapterFlow.current_chapter_zones():
 		if zone is Dictionary and str((zone as Dictionary).get("zone_id", "")) == zone_id:
 			var display_name := str((zone as Dictionary).get("name", "")).strip_edges()
@@ -823,7 +988,7 @@ func _format_zone_id(zone_id: String) -> String:
 	if clean.begins_with("zone_"):
 		var suffix := clean.trim_prefix("zone_")
 		if suffix.is_valid_int():
-			return "Khu %02d" % int(suffix)
+			return SettingsManager.text("journal.zone") % int(suffix)
 	return clean.capitalize().replace("_", " ")
 
 
@@ -955,7 +1120,7 @@ func _make_icon_plate(icon_file: String, rect: Rect2, selected: bool) -> Control
 
 func _add_reward_slot(parent: Control, index: int, entry: Dictionary) -> void:
 	var slot := Control.new()
-	var slot_rect := _scaled_rect(Rect2(0, index * 38.0, 96, 36))
+	var slot_rect := _scaled_rect(Rect2(0, index * (33.0 if _action_button.visible else 38.0), 96, 33))
 	slot.position = slot_rect.position
 	slot.size = slot_rect.size
 	slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -989,7 +1154,7 @@ func _add_reward_slot(parent: Control, index: int, entry: Dictionary) -> void:
 	else:
 		_frame_outline(slot, Rect2(0, 0, 30, 30), Color(C_GOLD_DIM, 0.7))
 
-	var reward_name := str(entry.get("name", "Vật phẩm"))
+	var reward_name := str(entry.get("name", SettingsManager.text("journal.item")))
 	var name_label := _place_label(UiKit.make_label(reward_name, FONT_REWARD_NAME, C_TEXT), Rect2(34, 0, 60, 18), VERTICAL_ALIGNMENT_TOP)
 	name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	name_label.max_lines_visible = 2
@@ -1237,20 +1402,6 @@ func _allow_wrapped_text(label: Label, max_lines: int) -> void:
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.max_lines_visible = max_lines
 	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_WORD_ELLIPSIS
-
-
-## Largest font from `choices` at which `text` fits on a single line within the
-## on-screen (scaled) width — used to keep objectives to one line without wrapping.
-func _fit_single_line_font(text: String, choices: Array, unscaled_width: float) -> int:
-	var font := get_theme_default_font()
-	if font == null:
-		return int(choices[choices.size() - 1])
-	var avail := _scaled_value(unscaled_width)
-	for size_option in choices:
-		var fs := int(size_option)
-		if font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, fs).x <= avail:
-			return fs
-	return int(choices[choices.size() - 1])
 
 
 func _place_label(label: Label, rect: Rect2, vertical: VerticalAlignment = VERTICAL_ALIGNMENT_CENTER) -> Label:

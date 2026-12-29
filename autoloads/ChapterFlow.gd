@@ -132,6 +132,30 @@ func current_chapter() -> Dictionary:
 func current_chapter_zones() -> Array:
 	return current_chapter().get("zones", []) as Array
 
+
+## Chapter catalogs reuse local IDs such as item_01 and npc_02 for unrelated
+## entries. Only canonical world entities have run-wide identity.
+func progress_key(raw_id: String, world_entity: bool = false) -> String:
+	if world_entity:
+		var aliases := current_chapter().get("world_entity_ids", {}) as Dictionary
+		var canonical := str(aliases.get(raw_id, raw_id))
+		if canonical.begins_with("world_"):
+			return canonical
+	var number := int(current_chapter().get("chapter", 0))
+	return "%d::%s" % [number, raw_id] if number > 0 else raw_id
+
+
+## Older saves have unqualified keys. Bind them to the chapter being resumed
+## once, preserving prior chapters' qualified entries on later loads.
+func restore_progress_map(data: Dictionary, world_entities: bool = false) -> Dictionary:
+	var result := {}
+	for raw_key in data:
+		var key := str(raw_key)
+		if not key.get_slice("::", 0).is_valid_int() or not key.contains("::"):
+			key = progress_key(key, world_entities)
+		result[key] = data[raw_key]
+	return result
+
 func current_zone() -> Dictionary:
 	var zones: Array = current_chapter_zones()
 	if zone_index >= 0 and zone_index < zones.size() and zones[zone_index] is Dictionary:
@@ -248,10 +272,10 @@ func start_game_with_run(run_id: String) -> Error:
 func goto_chapter(chapter_number: int) -> Error:
 	var items: Array = chapters()
 	var leaving_number := int(current_chapter().get("chapter", 0))
-	if leaving_number != chapter_number:
-		QuestManager.snapshot_current_chapter(leaving_number)
 	for i in range(items.size()):
 		if int((items[i] as Dictionary).get("chapter", -1)) == chapter_number:
+			# Re-entering the current chapter reloads its catalogs too.
+			QuestManager.snapshot_current_chapter(leaving_number)
 			chapter_index = i
 			return await begin_current_chapter()
 	return ERR_DOES_NOT_EXIST
@@ -274,6 +298,7 @@ func begin_current_chapter() -> Error:
 	# so this never suppresses a cutscene within a chapter.
 	CutsceneDirector.reset()
 	await _load_chapter_content(chapter)
+	InventoryManager.grant_start_inventory(chapter.get("start_inventory", []) as Array)
 
 	# The loading screen carries the chapter's MUSIC download too, so both the
 	# intro slides and the first zone start with sound already warmed.
@@ -370,6 +395,8 @@ func _is_valid_intro_image(path: String) -> bool:
 ## + sprites). Shared by begin_current_chapter and continue_saved_game.
 func _load_chapter_content(chapter: Dictionary) -> void:
 	PartyManager.begin_chapter_party_load()
+	ObjectInteractionManager.begin_chapter()
+	QuestManager.current_zone_id = ""
 	QuestManager.load_chapter_quests(chapter.get("quests", []) as Array)
 	# Revisiting a chapter (world map travel) restores its own quest progress instead of
 	# starting fresh — no-op on a chapter's first-ever visit (nothing snapshotted yet).
@@ -395,13 +422,14 @@ func _load_chapter_content(chapter: Dictionary) -> void:
 					QuestManager.set_choice_illustration(str((raw_option as Dictionary).get("id", "")), illustration)
 
 	var items_payload: Dictionary = chapter.get("items", {}) as Dictionary
+	var icon_texture: Texture2D = null
 	if not (items_payload.get("items", []) as Array).is_empty():
 		var icon_url: String = str(chapter.get("items_icon_url", ""))
-		var icon_texture: Texture2D = null
 		if not icon_url.is_empty():
 			loading_status.emit("Fetching item icons...")
 			icon_texture = await download_image_texture(icon_url)
-		InventoryManager.load_chapter_catalog(items_payload, icon_texture)
+	# An empty chapter must not inherit stale grants or drops.
+	InventoryManager.load_chapter_catalog(items_payload, icon_texture)
 
 	# Party roster — load events/objective-driven escorts, then fetch walk sheets
 	# and portraits so both companion and protected-escort followers survive zones.

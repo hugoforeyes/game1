@@ -212,21 +212,35 @@ func _resolve_side_quest_offer_intent() -> Dictionary:
 ## zone itself, resolved to the right exit door by find_exit_toward_zone.
 func _resolve_intent(quest: Dictionary, objective: Dictionary) -> Dictionary:
 	var zone_id := str(objective.get("zone_id", ""))
+	if not QuestManager.journal_action(quest).is_empty():
+		return {}
 	match str(objective.get("kind", "")):
 		"talk", "choice", "deliver":
 			var npc_id := str(objective.get("target_npc_id", ""))
 			if npc_id.is_empty():
+				var enemy_id := str(objective.get("target_enemy_id", ""))
+				if not enemy_id.is_empty():
+					return {"entity_kind": "enemy", "entity_id": enemy_id, "zone_id": zone_id}
+				if zone_id != QuestManager.current_zone_id:
+					return {"entity_kind": "exit", "entity_id": "", "zone_id": zone_id}
 				return {}
 			return {"entity_kind": "npc", "entity_id": npc_id, "zone_id": zone_id}
-		"collect":
-			var item_id := str(objective.get("item_id", objective.get("item_ref", "")))
-			if item_id.is_empty():
-				return {}
+		"collect", "interact":
 			var object_id: String = ObjectInteractionManager.object_id_for_objective(
 				str(quest.get("id", "")), str(objective.get("id", "")),
 			)
+			if object_id.is_empty():
+				object_id = str(objective.get("target_object_id", ""))
 			if not object_id.is_empty():
 				return {"entity_kind": "object", "entity_id": object_id, "zone_id": zone_id}
+			var item_id := str(objective.get("item_id", objective.get("item_ref", "")))
+			if item_id.is_empty():
+				return {}
+			var rule := InventoryManager.objective_acquisition(str(quest.get("id", "")), objective)
+			var source := str(rule.get("source_entity_id", ""))
+			var source_kind := str({"npc_grant": "npc", "object_search": "object", "enemy_drop": "enemy"}.get(rule.get("mode", ""), ""))
+			if not source.is_empty() and not source_kind.is_empty():
+				return {"entity_kind": source_kind, "entity_id": source, "zone_id": zone_id}
 			return {"entity_kind": "item", "entity_id": item_id, "zone_id": zone_id}
 		"defeat":
 			var enemy_id := str(objective.get("target_enemy_id", ""))

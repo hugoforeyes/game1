@@ -12,9 +12,10 @@ signal item_obtained(item_id: String)
 const ItemPickupToastScript = preload("res://scripts/ui/ItemPickupToast.gd")
 
 var catalog: Array = []                 # item definitions in icon order
-var counts: Dictionary = {}             # item_id -> int owned
+var counts: Dictionary = {}             # chapter-local or world item key -> owned
 var drop_chance: Dictionary = {"minion": 0.45, "elite": 1.0, "boss": 1.0}
 var acquisition_claims: Dictionary = {}
+var _world_items: Dictionary = {}
 
 var _icon_sheet: Texture2D = null
 var _icon_grid: int = 3
@@ -78,6 +79,7 @@ func reset() -> void:
 	catalog = []
 	counts = {}
 	acquisition_claims = {}
+	_world_items.clear()
 	_icon_sheet = null
 	_detail_image_cache.clear()
 	_close_item_detail_view()
@@ -104,27 +106,52 @@ func serialize_save() -> Dictionary:
 
 
 func apply_save(data: Dictionary) -> void:
-	counts = (data.get("counts", {}) as Dictionary).duplicate(true)
-	acquisition_claims = (data.get("acquisition_claims", {}) as Dictionary).duplicate(true)
+	counts = ChapterFlow.restore_progress_map(data.get("counts", {}) as Dictionary, true)
+	for local_id in _world_items:
+		var old_key := ChapterFlow.progress_key(str(local_id))
+		if counts.has(old_key):
+			var world_key := str(_world_items[local_id])
+			counts[world_key] = maxi(int(counts.get(world_key, 0)), int(counts[old_key]))
+			counts.erase(old_key)
+	acquisition_claims = ChapterFlow.restore_progress_map(data.get("acquisition_claims", {}) as Dictionary)
 	inventory_changed.emit()
 
 
 func load_chapter_catalog(items_payload: Dictionary, icon_sheet: Texture2D) -> void:
 	catalog = items_payload.get("items", []) as Array
+	_world_items.clear()
+	for item in catalog:
+		if item is Dictionary and str(item.get("world_entity_id", "")).begins_with("world_item_"):
+			_world_items[str(item.get("id", ""))] = str(item.get("world_entity_id"))
 	_icon_grid = int(items_payload.get("icon_grid", 3))
 	_icon_cell_px = int(items_payload.get("icon_cell_px", 48))
 	var chances: Dictionary = items_payload.get("drop_chance", {}) as Dictionary
 	if not chances.is_empty():
 		drop_chance = chances
 	_icon_sheet = icon_sheet
-	# Owned quest progress carries across zones; counts persist per session.
-	for item in catalog:
-		var item_id: String = str((item as Dictionary).get("id", ""))
-		if not counts.has(item_id):
-			counts[item_id] = 0
 	print("[Inventory] catalog loaded: %d items, icons=%s" % [catalog.size(), _icon_sheet != null])
 	_ensure_ui()
 	inventory_changed.emit()
+
+
+## V2 "already owned" records are starting balances, not rewards. Don't pay
+## duplicate group entries, emit pickup events or refill spent items on return.
+func grant_start_inventory(entries: Array) -> void:
+	var claim := ChapterFlow.progress_key("start_inventory")
+	if entries.is_empty() or acquisition_claims.has(claim):
+		return
+	for entry in entries:
+		if not (entry is Dictionary):
+			continue
+		var item_id := str(entry.get("item_id", ""))
+		if not item_def(item_id).is_empty():
+			counts[_storage_key(item_id)] = maxi(count_of(item_id), int(entry.get("count", 1)))
+	acquisition_claims[claim] = true
+	inventory_changed.emit()
+
+
+func _storage_key(item_id: String) -> String:
+	return str(_world_items.get(item_id, ChapterFlow.progress_key(item_id, true)))
 
 
 # ── catalog lookups ───────────────────────────────────────────────────────────
@@ -221,13 +248,16 @@ func npc_grant_sources_for_item(
 
 
 func count_of(item_id: String) -> int:
-	return int(counts.get(item_id, 0))
+	return int(counts.get(_storage_key(item_id), 0))
 
 
 func icon_for(item_def_dict: Dictionary) -> Texture2D:
+	var index: int = int(item_def_dict.get("icon_index", 0))
+	if index < 0 or _icon_grid <= 0 or _icon_cell_px <= 0:
+		# A runtime-only story item still needs a visible world pickup.
+		return preload("res://assets/ui/objective_compass_v1/icons/target_item.png")
 	if _icon_sheet == null:
 		return null
-	var index: int = int(item_def_dict.get("icon_index", 0))
 	var atlas := AtlasTexture.new()
 	atlas.atlas = _icon_sheet
 	atlas.region = Rect2(
@@ -254,9 +284,10 @@ func usable_in_battle() -> Array[Dictionary]:
 
 func add_item(item_id: String, amount: int = 1, silent: bool = false) -> void:
 	var definition: Dictionary = item_def(item_id)
-	if definition.is_empty():
+	if definition.is_empty() or amount <= 0:
 		return
-	counts[item_id] = count_of(item_id) + amount
+	counts[_storage_key(item_id)] = count_of(item_id) + amount
+	SaveManager.request_autosave()
 	if not silent:
 		# Item acquisition is the cause; quest/objective updates produced by the
 		# item_obtained signal are the consequence and must be presented afterward.
@@ -275,9 +306,10 @@ func add_item(item_id: String, amount: int = 1, silent: bool = false) -> void:
 
 
 func remove_item(item_id: String, amount: int = 1) -> bool:
-	if count_of(item_id) < amount:
+	if amount <= 0 or count_of(item_id) < amount:
 		return false
-	counts[item_id] = count_of(item_id) - amount
+	counts[_storage_key(item_id)] = count_of(item_id) - amount
+	SaveManager.request_autosave()
 	inventory_changed.emit()
 	return true
 
@@ -294,6 +326,66 @@ func roll_battle_drop(enemy_rank: String, silent_notification: bool = false) -> 
 	var item_id: String = pool[randi() % pool.size()]
 	add_item(item_id, 1, silent_notification)
 	return item_id
+
+
+func has_reward_rule(item: Dictionary, quest_id: String) -> bool:
+	for rule in item.get("acquisition", []) as Array:
+		if rule is Dictionary and str(rule.get("mode", "")) == "quest_reward" \
+				and str(rule.get("quest_id", "")) in ["", quest_id]:
+			return true
+	return false
+
+
+## V2 may name the acquisition in completion even if an older item catalog
+## predates the projected rule. Always bind claims to this exact quest step.
+func objective_acquisition(quest_id: String, objective: Dictionary) -> Dictionary:
+	var item := item_def(str(objective.get("item_id", "")))
+	if item.is_empty():
+		return {}
+	var objective_id := str(objective.get("id", ""))
+	var zone_id := str(objective.get("zone_id", ""))
+	for rule in item.get("acquisition", []) as Array:
+		if rule is Dictionary and str(rule.get("quest_id", "")) in ["", quest_id] \
+				and str(rule.get("objective_id", "")) == objective_id \
+				and str(rule.get("zone_id", "")) in ["", zone_id]:
+			return rule
+	var completion := objective.get("completion", {}) as Dictionary
+	var source: Variant = completion.get("acquisition")
+	if not (source is Dictionary) or str(source.get("zone_id", "")) not in ["", zone_id]:
+		return {}
+	var rule := (source as Dictionary).duplicate()
+	rule["quest_id"] = quest_id
+	rule["objective_id"] = objective_id
+	rule["count"] = maxi(1, int(objective.get("count", 1)))
+	return rule
+
+
+func grant_objective_item(quest_id: String, objective: Dictionary) -> bool:
+	var rule := objective_acquisition(quest_id, objective)
+	if str(rule.get("mode", "")) not in ["objective_grant", "object_search"]:
+		return false
+	return _claim_rule(item_def(str(objective.get("item_id", ""))), rule, "", false)
+
+
+## Both the ordinary grant and recovery after a nearby conversation claim the
+## same authored rule. Using the caller's objective here used to pay twice.
+func _claim_rule(item: Dictionary, rule: Dictionary, source_id: String, silent: bool) -> bool:
+	var mode := str(rule.get("mode", ""))
+	var source := source_id if mode == "enemy_drop" else str(rule.get("source_entity_id", ""))
+	var item_id := str(item.get("id", ""))
+	var legacy := ChapterFlow.progress_key("%s:%s:%s:%s" % [
+		mode, source, item_id, rule.get("objective_id", ""),
+	])
+	var key := "%s:%s:%s" % [legacy, rule.get("quest_id", ""), rule.get("zone_id", "")]
+	if acquisition_claims.has(key) or acquisition_claims.has(legacy):
+		return false
+	acquisition_claims[key] = true
+	var chance := clampf(float(rule.get("chance", 1.0)), 0.0, 1.0)
+	if chance <= 0.0 or randf() > chance:
+		SaveManager.request_autosave()
+		return false
+	add_item(item_id, maxi(1, int(rule.get("count", 1))), silent)
+	return true
 
 
 func grant_linked_items(
@@ -327,23 +419,11 @@ func grant_linked_items(
 			if not rule_objective.is_empty() and not objective_id.is_empty() \
 					and rule_objective != objective_id:
 				continue
-			if not _item_matches_quest(item, quest_id):
+			if not _item_matches_quest(item, quest_id) \
+					or (not quest_id.is_empty() and str(rule.get("quest_id", "")) not in ["", quest_id]):
 				continue
-			var claim_source := source_entity_id if mode == "enemy_drop" else source
-			var claim_key := "%s:%s:%s:%s" % [mode, claim_source, item.get("id", ""), rule_objective]
-			if acquisition_claims.has(claim_key):
-				continue
-			if randf() > float(rule.get("chance", 1.0)):
-				acquisition_claims[claim_key] = true
-				continue
-			acquisition_claims[claim_key] = true
-			var item_id := str(item.get("id", ""))
-			add_item(
-				item_id,
-				maxi(1, int(rule.get("count", 1))),
-				silent_notification,
-			)
-			granted.append(item_id)
+			if _claim_rule(item, rule, source_entity_id, silent_notification):
+				granted.append(str(item.get("id", "")))
 	return granted
 
 
@@ -414,18 +494,15 @@ func grant_linked_item_for_objective(
 		var rule_quest := str(rule.get("quest_id", ""))
 		if not quest_id.is_empty() and not rule_quest.is_empty() and rule_quest != quest_id:
 			continue
-		var claim_source := source_entity_id if mode == "enemy_drop" else source
-		var claim_objective := objective_id if not objective_id.is_empty() else str(rule.get("objective_id", ""))
-		var claim_key := "%s:%s:%s:%s" % [mode, claim_source, item.get("id", ""), claim_objective]
-		if acquisition_claims.has(claim_key):
+		# A stale reference or a preceding talk is recoverable. A future
+		# acquisition is still locked, even when the same NPC grants both.
+		var target := QuestManager.objective_index_of(quest_id, objective_id)
+		var linked := QuestManager.objective_index_of(quest_id, str(rule.get("objective_id", "")))
+		if target >= 0 and linked > target:
 			continue
-		if randf() > float(rule.get("chance", 1.0)):
-			acquisition_claims[claim_key] = true
-			continue
-		acquisition_claims[claim_key] = true
-		add_item(str(item.get("id", "")), maxi(1, int(rule.get("count", 1))))
-		granted.append(str(item.get("id", "")))
-		break
+		if _claim_rule(item, rule, source_entity_id, false):
+			granted.append(str(item.get("id", "")))
+			break
 	return granted
 
 
@@ -1164,7 +1241,7 @@ func _open_item_detail_view() -> void:
 	if detail.is_empty():
 		return
 	_ensure_ui()
-	var item_id: String = str(definition.get("id"))
+	var item_id := ChapterFlow.progress_key(str(definition.get("id")), true)
 	_detail_view_current_item_id = item_id
 	_detail_view_title.text = str(definition.get("name", ""))
 	_detail_view_caption.text = str(detail.get("caption", ""))

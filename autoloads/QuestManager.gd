@@ -78,6 +78,7 @@ func _ready() -> void:
 
 func reset() -> void:
 	quests = []
+	last_choice_result = {}
 	quest_states = {}
 	revealed_hints = {}
 	tracked_quest_id = ""
@@ -141,6 +142,7 @@ func snapshot_current_chapter(chapter_number: int) -> void:
 		"revealed_hints": revealed_hints.duplicate(true),
 		"tracked_quest_id": tracked_quest_id,
 		"visited_zones": visited_zones.duplicate(true),
+		"visited_dialogue_nodes": visited_dialogue_nodes.duplicate(true),
 	}
 
 
@@ -159,6 +161,7 @@ func restore_chapter_snapshot(chapter_number: int) -> bool:
 	revealed_hints = (snapshot.get("revealed_hints", {}) as Dictionary).duplicate(true)
 	tracked_quest_id = str(snapshot.get("tracked_quest_id", ""))
 	visited_zones = (snapshot.get("visited_zones", {}) as Dictionary).duplicate(true)
+	visited_dialogue_nodes = (snapshot.get("visited_dialogue_nodes", {}) as Dictionary).duplicate(true)
 	quests_changed.emit()
 	_refresh_tracker()
 	print("[Quest] restored chapter %d quest snapshot" % chapter_number)
@@ -171,6 +174,9 @@ func load_chapter_quests(chapter_quests: Array) -> void:
 	revealed_hints = {}
 	tracked_quest_id = ""
 	visited_zones = {}
+	visited_dialogue_nodes = {}
+	last_choice_result = {}
+	_pending_choices.clear()
 	choice_illustrations = {}
 	for quest in chapter_quests:
 		if not (quest is Dictionary):
@@ -179,7 +185,7 @@ func load_chapter_quests(chapter_quests: Array) -> void:
 		if quest_id.is_empty() or (quest as Dictionary).get("objectives", []) == []:
 			continue
 		quests.append(quest)
-		quest_states[quest_id] = {"state": "inactive", "objective_index": 0, "progress": 0, "choices": {}}
+		quest_states[quest_id] = {"state": "inactive", "objective_index": 0, "progress": 0, "choices": {}, "skipped": {}}
 	print("[Quest] loaded %d quests for chapter" % quests.size())
 	_ensure_ui()
 	quests_changed.emit()
@@ -249,7 +255,8 @@ func notify_npc_talked(npc_id: String) -> void:
 	# only then do its objectives appear. This is what makes the chain feel like a
 	# story ("meet Arlo → he sends you to the field → bring the petals back to him").
 	for quest in quests:
-		if str(_state_of(quest).get("state")) == "inactive" and _quest_giver_npc(quest) == npc_id:
+		if str(_state_of(quest).get("state")) == "inactive" and _quest_giver_npc(quest) == npc_id \
+				and _quest_giver_zone(quest) in ["", current_zone_id]:
 			_activate_quest(quest)
 	# A just-started quest may have its first step satisfiable right here/now.
 	_progress_reach_objectives()
@@ -330,10 +337,74 @@ func notify_object_objective(quest_id: String, objective_id: String) -> bool:
 		var objective: Dictionary = _current_objective(quest)
 		if objective.is_empty() or str(objective.get("id")) != objective_id:
 			return false
+		if str(objective.get("kind", "")) == "collect":
+			# Object grants advance through item_obtained. A partial stack
+			# (or an interrupted grant) cannot complete the collect by itself.
+			return false
 		_complete_current_objective(quest)
 		quests_changed.emit()
 		_refresh_tracker()
 		print("[Quest] %s objective %s closed by object interaction" % [quest_id, objective_id])
+		return true
+	return false
+
+
+## Some V2 beats have no physical interactable: inspecting a carried item,
+## discovering a hidden gift or listening to a defeated foe. The journal
+## offers only the action earned in this zone, never a generic skip button.
+func journal_action(quest: Dictionary) -> String:
+	var objective := _current_objective(quest)
+	if objective.is_empty() or current_zone_id.is_empty() or str(objective.get("zone_id", "")) != current_zone_id:
+		return ""
+	var quest_id := str(quest.get("id", ""))
+	var objective_id := str(objective.get("id", ""))
+	var bound := ObjectInteractionManager.object_id_for_objective(quest_id, objective_id)
+	if not bound.is_empty() or not str(objective.get("target_object_id", "")).is_empty():
+		return ""
+	var item_id := str(objective.get("item_id", ""))
+	match str(objective.get("kind", "")):
+		"interact":
+			if not item_id.is_empty() and InventoryManager.count_of(item_id) >= maxi(1, int(objective.get("count", 1))):
+				return "journal.inspect"
+		"collect":
+			if ObjectInteractionManager.is_object_sourced_item(item_id, current_zone_id):
+				return ""
+			var rule := InventoryManager.objective_acquisition(quest_id, objective)
+			if rule.get("mode") == "objective_grant":
+				return "journal.discover"
+			if rule.get("mode") == "object_search" and str(rule.get("source_entity_id", "")) in ["", "world_object", "world"]:
+				return "journal.search"
+		"talk":
+			if not str(objective.get("target_npc_id", "")).is_empty():
+				return ""
+			var enemy := str(objective.get("target_enemy_id", ""))
+			if not enemy.is_empty() and (GameManager.defeated_enemy_ids.has(enemy) or GameManager.spared_enemy_ids.has(enemy)):
+				return "journal.listen"
+			var completion := objective.get("completion", {}) as Dictionary
+			if bool(completion.get("sentinel", false)) and completion.get("npc_id") == "world_npc":
+				return "journal.ask"
+	return ""
+
+
+func perform_journal_action(quest_id: String, objective_id: String) -> bool:
+	for quest in quests:
+		if str(quest.get("id", "")) != quest_id:
+			continue
+		var objective := _current_objective(quest)
+		if str(objective.get("id", "")) != objective_id or journal_action(quest).is_empty():
+			return false
+		if objective.get("kind") == "collect":
+			return InventoryManager.grant_objective_item(quest_id, objective)
+		var completion := objective.get("completion", {}) as Dictionary
+		if bool(completion.get("consumes_item", false)) and not InventoryManager.remove_item(
+			str(objective.get("item_id", "")), maxi(1, int(objective.get("count", 1)))):
+			return false
+		_complete_current_objective(quest)
+		_progress_reach_objectives()
+		_settle_collect_objectives()
+		_settle_defeat_objectives()
+		quests_changed.emit()
+		_refresh_tracker()
 		return true
 	return false
 
@@ -346,11 +417,14 @@ func _try_deliver(quest: Dictionary, objective: Dictionary) -> void:
 		_complete_current_objective(quest)  # no item exists — never block the story
 		return
 	var item_id: String = str(item.get("id"))
-	if InventoryManager.count_of(item_id) <= 0:
-		InventoryManager._push_toast("Cần: %s" % item.get("name", item_id))
+	var amount := maxi(1, int(objective.get("count", 1)))
+	var label := str(item.get("name", item_id))
+	if amount > 1:
+		label += " ×%d" % amount
+	if not InventoryManager.remove_item(item_id, amount):
+		InventoryManager._push_toast(SettingsManager.text("journal.required") % label)
 		return
-	InventoryManager.remove_item(item_id, 1)
-	InventoryManager._push_toast("Đã trao: %s" % item.get("name", item_id))
+	InventoryManager._push_toast(SettingsManager.text("journal.delivered") % label)
 	_complete_current_objective(quest)
 
 
@@ -358,6 +432,10 @@ func _on_item_obtained(item_id: String) -> void:
 	var changed: bool = false
 	for quest in quests:
 		var objective: Dictionary = _current_objective(quest)
+		if str(objective.get("kind", "")) in ["interact", "deliver"] and str(objective.get("item_id", "")) == item_id:
+			# A held-item interaction may just have become available.
+			changed = true
+			continue
 		if objective.is_empty() or str(objective.get("kind")) != "collect":
 			continue
 		var quest_item: Dictionary = InventoryManager.quest_item_by_id(
@@ -405,6 +483,11 @@ func _settle_collect_objectives() -> bool:
 			var owned: int = InventoryManager.count_of(wanted)
 			if owned < int(objective.get("count", 1)):
 				_grant_collect_objective_from_party_sources(quest, objective, wanted)
+				# add_item emits item_obtained synchronously and may have already
+				# advanced to the following objective. Never finish it a second time.
+				if _current_objective(quest) != objective:
+					changed = true
+					continue
 				owned = InventoryManager.count_of(wanted)
 			var state: Dictionary = _state_of(quest)
 			state["progress"] = owned
@@ -602,7 +685,7 @@ func has_blocking_objectives_in_zone(zone_id: String) -> bool:
 	# Zone advancement waits for talk/choice objectives staged in this zone.
 	for quest in quests:
 		var objective: Dictionary = _current_objective(quest)
-		if not objective.is_empty() and str(objective.get("kind")) in ["talk", "choice", "collect", "deliver"] \
+		if not objective.is_empty() and str(objective.get("kind")) in ["talk", "choice", "collect", "deliver", "interact"] \
 				and str(objective.get("zone_id")) == zone_id:
 			return true
 	return false
@@ -889,7 +972,26 @@ func has_reached_story_ref(story_ref: String) -> bool:
 		if objective_id.is_empty():
 			objective_id = "o%d" % (index + 1)
 		if objective_id == milestone:
-			return completed_objective_count(quest_id) >= index + 1
+			return completed_objective_count(quest_id) >= index + 1 \
+				and not objective_was_skipped(_state_of(quest_definition), objective, index)
+	return false
+
+
+## Skipped branches move the cursor, but are not memories the player earned.
+## Older saves lack the ledger. Their immutable choices can still disambiguate
+## branches, unlike mutable flags or relationships which may have changed since.
+func objective_was_skipped(state: Dictionary, objective: Dictionary, index: int) -> bool:
+	if state.has("skipped"):
+		return (state.get("skipped") as Dictionary).has(str(index))
+	if not (objective.get("requires") is Dictionary):
+		return false
+	var requirement := objective.get("requires") as Dictionary
+	if str(requirement.get("type", "")) == "quest_choice":
+		var local_choice := str(requirement.get("objective_id", ""))
+		if not requirement.has("choice_key") and (state.get("choices", {}) as Dictionary).has(local_choice):
+			return state["choices"][local_choice] != requirement.get("option")
+		var key := str(requirement.get("choice_key", ""))
+		return NarrativeState.choices.has(key) and not NarrativeState.choice_matches(requirement)
 	return false
 
 
@@ -954,6 +1056,7 @@ func _progress_reach_objectives() -> void:
 
 
 func _complete_current_objective(quest: Dictionary) -> void:
+	SaveManager.request_autosave()
 	var state: Dictionary = _state_of(quest)
 	var objectives: Array = quest.get("objectives", []) as Array
 	var index: int = int(state.get("objective_index", 0))
@@ -1045,7 +1148,11 @@ func resolve_quest_choice(quest_id: String, option_id: String) -> bool:
 		if selected.is_empty():
 			return false
 		var outcome: Dictionary = selected.get("outcome", {}) as Dictionary if selected.get("outcome") is Dictionary else {}
-		var choice_key := str(objective.get("choice_key", "%s:%s" % [quest_id, objective.get("id", "")]))
+		var choice_key := str(objective.get("choice_key", "")).strip_edges()
+		if choice_key.is_empty():
+			choice_key = "%s:%s" % [quest_id, objective.get("id", "")]
+			if _current_chapter_number() > 0:
+				choice_key = "chapter_%d:%s" % [_current_chapter_number(), choice_key]
 		if not NarrativeState.record_choice(
 			choice_key,
 			quest_id,
@@ -1064,6 +1171,9 @@ func resolve_quest_choice(quest_id: String, option_id: String) -> bool:
 		choices[str(objective.get("id"))] = option_id
 		var chips: Array = _apply_choice_outcome(outcome)
 		_complete_current_objective(quest)
+		_progress_reach_objectives()
+		_settle_collect_objectives()
+		_settle_defeat_objectives()
 		last_choice_result = {
 			"quest_id": quest_id,
 			"objective_id": str(objective.get("id", "")),
@@ -1233,6 +1343,17 @@ func _skip_unavailable_objectives(quest: Dictionary) -> void:
 		var requirement: Variant = objective.get("requires")
 		if not (requirement is Dictionary) or NarrativeState.condition_met(requirement as Dictionary):
 			break
+		# V2 groups can reference an earlier choice by objective_id alone.
+		if requirement.get("type") == "quest_choice" and not requirement.has("choice_key") \
+				and (state.get("choices", {}) as Dictionary).get(requirement.get("objective_id", ""), "") == requirement.get("option"):
+			break
+		if not state.has("skipped"):
+			var skipped := {}
+			for index in range(int(state.get("objective_index", 0))):
+				if objective_was_skipped(state, objectives[index] as Dictionary, index):
+					skipped[str(index)] = true
+			state["skipped"] = skipped
+		state["skipped"][str(int(state.get("objective_index", 0)))] = true
 		state["objective_index"] = int(state.get("objective_index", 0)) + 1
 		state["progress"] = 0
 
@@ -1253,12 +1374,13 @@ func _finish_quest(quest: Dictionary) -> void:
 		tracked_quest_id = ""
 	var xp: int = int((quest.get("reward", {}) as Dictionary).get("xp", 50))
 	GameManager.grant_party_xp(xp)
-	var reward_item: Dictionary = InventoryManager.reward_item_for(str(quest.get("id")))
-	if not reward_item.is_empty():
+	var quest_id := str(quest.get("id", ""))
+	var reward_item: Dictionary = InventoryManager.reward_item_for(quest_id)
+	InventoryManager.grant_linked_items("quest_reward", "", current_zone_id, quest_id)
+	# Legacy keepsakes without acquisition rules are granted directly. Modern
+	# rewards have their own counts and claims and must only use the linked path.
+	if not reward_item.is_empty() and not InventoryManager.has_reward_rule(reward_item, quest_id):
 		InventoryManager.add_item(str(reward_item.get("id")))
-	InventoryManager.grant_linked_items(
-		"quest_reward", "", current_zone_id, str(quest.get("id", "")),
-	)
 	# If the newly announced objective was satisfied synchronously in the same
 	# gameplay beat, it is no longer actionable. Do not make the player dismiss a
 	# stale objective card immediately before the completion ceremony.
@@ -1309,6 +1431,7 @@ func _build_journal() -> void:
 	_journal_root.visible = false
 	_journal_view.close_requested.connect(_toggle_journal)
 	_journal_view.track_requested.connect(_on_journal_track_requested)
+	_journal_view.action_requested.connect(_on_journal_action_requested)
 	_journal_layer.add_child(_journal_root)
 	# Keep an open journal in sync with live quest and inventory state in real time.
 	if not quests_changed.is_connected(_refresh_open_journal):
@@ -1379,6 +1502,10 @@ func _refresh_tracker() -> void:
 	var has_count := objective.has("count")
 	var current := maxi(0, int(state.get("progress", 0))) if has_count else 0
 	var total := maxi(1, int(objective.get("count", 1))) if has_count else 1
+	if has_count and str(objective.get("kind", "")) in ["collect", "deliver"]:
+		var item_id := str(objective.get("item_id", objective.get("item_ref", "")))
+		if not item_id.is_empty():
+			current = mini(total, InventoryManager.count_of(item_id))
 	var key := "%s:%s" % [str(display_quest.get("id", "")), str(objective.get("id", ""))]
 	var hints_by_level: Dictionary = revealed_hints.get(key, {}) as Dictionary
 	var levels: Array[int] = []
@@ -1386,6 +1513,9 @@ func _refresh_tracker() -> void:
 		levels.append(int(level_key))
 	levels.sort()
 	var hints: Array = []
+	var action := journal_action(display_quest)
+	if not action.is_empty():
+		hints.append({"text": SettingsManager.text("journal.action_hint") % SettingsManager.text(action)})
 	for level in levels:
 		var payload: Dictionary = hints_by_level.get(str(level), {}) as Dictionary
 		hints.append({"level": level, "text": str(payload.get("text", ""))})
@@ -1519,23 +1649,23 @@ func _toggle_journal() -> void:
 	_journal_open = true
 	GameManager.ui_blocking_input = true
 	AudioManager.play("book_open")
-	_refresh_journal()
+	_refresh_journal(true)
 	_journal_root.visible = true
 	_journal_root.modulate.a = 0.0
 	var tween := create_tween()
 	tween.tween_property(_journal_root, "modulate:a", 1.0, 0.2)
 
 
-func _refresh_journal() -> void:
+func _refresh_journal(focus_tracked: bool = false) -> void:
 	if _journal_view == null:
 		return
 	var chapter: Dictionary = ChapterFlow.current_chapter()
 	var chapter_number := str(chapter.get("chapter", "?"))
 	var chapter_title := str(chapter.get("title", ""))
-	var context := "CHƯƠNG %s" % chapter_number
+	var context := "%s %s" % [SettingsManager.text("menu.chapter_label"), chapter_number]
 	if not chapter_title.is_empty():
 		context += "  ·  " + chapter_title
-	_journal_view.set_data(quests, quest_states, revealed_hints, tracked_quest_id, context)
+	_journal_view.set_data(quests, quest_states, revealed_hints, tracked_quest_id, context, focus_tracked)
 
 
 func _refresh_open_journal() -> void:
@@ -1545,8 +1675,16 @@ func _refresh_open_journal() -> void:
 
 func _on_journal_track_requested(quest_id: String) -> void:
 	tracked_quest_id = quest_id
+	quests_changed.emit()
+	SaveManager.request_autosave()
 	_refresh_tracker()
-	_refresh_journal()
+
+
+func _on_journal_action_requested(quest_id: String, objective_id: String) -> void:
+	if not _journal_open or WorldInteractionManager.is_scenario_locked():
+		return
+	if perform_journal_action(quest_id, objective_id):
+		_toggle_journal()
 
 
 # ── choice ceremony ───────────────────────────────────────────────────────────

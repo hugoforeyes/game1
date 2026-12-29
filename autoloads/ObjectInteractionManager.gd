@@ -39,10 +39,23 @@ func _ready() -> void:
 
 
 func reset() -> void:
-	_contracts.clear()
+	begin_chapter()
 	_used.clear()
 	_revealed_instances.clear()
+
+
+func begin_chapter() -> void:
+	_contracts.clear()
 	_zone_object_items.clear()
+
+
+func serialize_save() -> Dictionary:
+	return {"used": _used.duplicate(), "revealed": _revealed_instances.duplicate()}
+
+
+func apply_save(data: Dictionary) -> void:
+	_used = (data.get("used", {}) as Dictionary).duplicate()
+	_revealed_instances = (data.get("revealed", {}) as Dictionary).duplicate()
 
 
 # ── zone loading ────────────────────────────────────────────────────────────────
@@ -80,7 +93,7 @@ func has_interaction(object_id: String) -> bool:
 
 
 func is_used(object_id: String) -> bool:
-	return bool(_used.get(object_id, false))
+	return bool(_used.get(ChapterFlow.progress_key(object_id), false))
 
 
 func mark_instance_revealed(instance_id: String) -> void:
@@ -88,11 +101,11 @@ func mark_instance_revealed(instance_id: String) -> void:
 	## placed copy, so ITS glow/verb dim without touching sibling copies that share
 	## the same object_id. The item/one-shot logic stays keyed by object_id.
 	if not instance_id.is_empty():
-		_revealed_instances[instance_id] = true
+		_revealed_instances[ChapterFlow.progress_key(instance_id)] = true
 
 
 func is_instance_revealed(instance_id: String) -> bool:
-	return bool(_revealed_instances.get(instance_id, false))
+	return bool(_revealed_instances.get(ChapterFlow.progress_key(instance_id), false))
 
 
 func object_id_for_objective(quest_id: String, objective_id: String) -> String:
@@ -216,7 +229,8 @@ func run_interaction(object_id: String) -> Dictionary:
 		granted.append({"item_id": item_id, "name": str((grant as Dictionary).get("name", item_id)), "count": count})
 
 	if one_shot:
-		_used[object_id] = true
+		_used[ChapterFlow.progress_key(object_id)] = true
+		SaveManager.request_autosave()
 
 	# settle collect objectives against the items we just granted (order-independent),
 	# then explicitly resolve any non-collect objectives the contract closes.

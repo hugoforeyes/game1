@@ -36,8 +36,8 @@ func serialize_save() -> Dictionary:
 func apply_save(data: Dictionary) -> void:
 	choices = (data.get("choices", {}) as Dictionary).duplicate(true)
 	flags = (data.get("flags", {}) as Dictionary).duplicate(true)
-	relationships = (data.get("relationships", {}) as Dictionary).duplicate(true)
-	actor_states = (data.get("actor_states", {}) as Dictionary).duplicate(true)
+	relationships = ChapterFlow.restore_progress_map(data.get("relationships", {}) as Dictionary, true)
+	actor_states = ChapterFlow.restore_progress_map((data.get("actor_states", {}) as Dictionary).duplicate(true), true)
 	enemy_level_mods = (data.get("enemy_level_mods", []) as Array).duplicate(true)
 	narrative_changed.emit()
 
@@ -68,7 +68,7 @@ func record_choice(
 		var npc_id := str((change as Dictionary).get("npc_id", "")).strip_edges()
 		if npc_id.is_empty():
 			continue
-		relationships[npc_id] = int(relationships.get(npc_id, 0)) + int((change as Dictionary).get("delta", 0))
+		relationships[ChapterFlow.progress_key(npc_id, true)] = relationship_with(npc_id) + int((change as Dictionary).get("delta", 0))
 	apply_actor_state_changes(outcome, false)
 	narrative_changed.emit()
 	return true
@@ -115,14 +115,14 @@ func has_flag(flag: String) -> bool:
 
 
 func relationship_with(npc_id: String) -> int:
-	return int(relationships.get(npc_id, 0))
+	return int(relationships.get(ChapterFlow.progress_key(npc_id, true), 0))
 
 
 func actor_state(actor_id: String) -> Dictionary:
 	var key := actor_id.strip_edges()
 	if key.is_empty():
 		return {}
-	var stored: Variant = actor_states.get(key, {})
+	var stored: Variant = actor_states.get(ChapterFlow.progress_key(key, true), {})
 	if stored is Dictionary:
 		return (stored as Dictionary).duplicate(true)
 	return {}
@@ -204,18 +204,19 @@ func _store_actor_state(state_data: Dictionary) -> bool:
 	var actor_id := str(state_data.get("actor_id", "")).strip_edges()
 	if actor_id.is_empty():
 		return false
+	var key := ChapterFlow.progress_key(actor_id, true)
 	var state_name := _normalized_token(str(state_data.get("state", "")))
 	var should_clear := bool(state_data.get("clear", false)) \
 		or state_name in ["alive", "present", "active", "normal"]
 	if should_clear:
-		if actor_states.has(actor_id):
-			actor_states.erase(actor_id)
+		if actor_states.has(key):
+			actor_states.erase(key)
 			return true
 		return false
-	var previous: Variant = actor_states.get(actor_id)
+	var previous: Variant = actor_states.get(key)
 	if previous is Dictionary and (previous as Dictionary) == state_data:
 		return false
-	actor_states[actor_id] = state_data.duplicate(true)
+	actor_states[key] = state_data.duplicate(true)
 	return true
 
 

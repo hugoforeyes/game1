@@ -23,7 +23,7 @@ func _ready() -> void:
 			"id": "done", "title": "Completed Quest", "type": "main",
 			"giver": {"zone_id": "zone_00", "npc_id": "ally"},
 			"objectives": [{"id": "d1", "kind": "reach", "zone_id": "zone_00", "description": "Reach the gate"}],
-			"reward": {"xp": 25},
+			"reward": {"xp": 25, "lore_text": "The gate remembers."},
 		},
 		{
 			"id": "later", "title": "Later Quest", "type": "main",
@@ -49,7 +49,7 @@ func _ready() -> void:
 	assert(journal.visible_indices == [0])
 	assert(journal.selected_index == 0)
 	assert(journal._tabs_host.get_child_count() == 3)
-	assert(journal._track_button_label.text == "ĐANG THEO DÕI")
+	assert(journal._track_button_label.text == SettingsManager.text("journal.tracking"))
 	assert(journal._hints_host.get_child_count() == 0)
 	assert(journal._basic_rewards_host.get_child_count() == 1)
 
@@ -80,6 +80,7 @@ func _ready() -> void:
 	journal.handle_input(_action("ui_right"))
 	assert(journal.category_index == 2)
 	assert(journal.visible_indices == [2])
+	assert(_reward_texts(journal._objectives_host).has("The gate remembers."))
 	journal.handle_input(_action("ui_left"))
 	assert(journal.category_index == 1)
 	assert(journal.visible_indices == [1])

@@ -37,6 +37,8 @@ func _ready() -> void:
 		},
 	])
 	QuestManager.notify_zone_entered("zone_05")
+	# NPC-given quests only become active after the first conversation.
+	QuestManager.notify_npc_talked("arlo")
 	QuestManager._toast_queue.clear()
 
 	InventoryManager.add_item("item_05", 3, true)

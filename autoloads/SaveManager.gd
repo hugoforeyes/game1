@@ -90,6 +90,8 @@ func apply_to_managers(snapshot: Dictionary) -> void:
 	_loading = true
 	if snapshot.has("progress"):
 		GameManager.apply_progress(snapshot.get("progress", {}) as Dictionary)
+		GameManager.collected_item_pickup_ids = ChapterFlow.restore_progress_map(GameManager.collected_item_pickup_ids)
+	ObjectInteractionManager.apply_save(snapshot.get("objects", {}) as Dictionary)
 	if snapshot.has("party") and PartyManager.has_method("apply_save"):
 		PartyManager.apply_save(snapshot.get("party", {}) as Dictionary)
 	if snapshot.has("narrative") and NarrativeState.has_method("apply_save"):
@@ -112,6 +114,7 @@ func _build_snapshot() -> Dictionary:
 		"version": SAVE_VERSION,
 		"saved_at": Time.get_datetime_string_from_system(),
 		"progress": GameManager.serialize_progress(),
+		"objects": ObjectInteractionManager.serialize_save(),
 	}
 	if PartyManager.has_method("serialize_save"):
 		snapshot["party"] = PartyManager.serialize_save()

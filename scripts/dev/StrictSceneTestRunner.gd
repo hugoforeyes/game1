@@ -31,12 +31,17 @@ func _ready() -> void:
 		_fail("root script is missing or failed to parse: %s" % scene_path)
 		return
 	add_child(instance)
-	_arm_timeout.call_deferred(scene_path)
+	var timeout := TIMEOUT_SECONDS
+	if args.size() > 1 and args[1].is_valid_float():
+		timeout = clampf(float(args[1]), 1.0, 300.0)
+	_arm_timeout.call_deferred(scene_path, timeout)
 
 
-func _arm_timeout(scene_path: String) -> void:
-	await get_tree().create_timer(TIMEOUT_SECONDS).timeout
-	_fail("timed out after %.0f seconds: %s" % [TIMEOUT_SECONDS, scene_path])
+func _arm_timeout(scene_path: String, seconds: float) -> void:
+	# Cinematic QA deliberately accelerates the game clock. The test budget
+	# measures elapsed time so a 4x animation never shortens the watchdog.
+	await get_tree().create_timer(seconds, true, false, true).timeout
+	_fail("timed out after %.0f seconds: %s" % [seconds, scene_path])
 
 
 func _fail(message: String) -> void:
