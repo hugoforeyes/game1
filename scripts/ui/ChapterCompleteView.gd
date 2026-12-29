@@ -30,6 +30,7 @@ func show_completion(chapter_number: int, chapter_title: String, next_chapter: D
 	_has_next = not next_chapter.is_empty()
 	_next_chapter_number = int(next_chapter.get("chapter", -1))
 	GameManager.ui_blocking_input = true
+	AudioManager.play_chapter_fanfare()
 
 	_root = Control.new()
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)

@@ -1,14 +1,24 @@
 extends CanvasLayer
 
 const MenuCursorScript := preload("res://scripts/ui/MenuCursor.gd")
-<<<<<<< HEAD
-
-=======
 const InteractionPromptScript := preload("res://scripts/npc/InteractionPrompt.gd")
+const MoralChoiceViewScript := preload("res://scripts/ui/MoralChoiceView.gd")
+const ScrollingDialogueTextScript := preload("res://scripts/ui/ScrollingDialogueText.gd")
 
 const TEX_DIALOGUE_PANEL_PATH := "res://assets/ui/dialogue_v2/dialogue_panel.png"
 const TEX_PORTRAIT_FRAME_PATH := "res://assets/ui/dialogue_v2/portrait_frame.png"
 const TEX_NAMEPLATE_PATH      := "res://assets/ui/dialogue_v2/nameplate.png"
+# chat_v3 — the gold+cyan redesign (user-approved mockup): frameless tall
+# portrait, refined panel, 3-slice nameplate/highlight, nine-slice menu frame.
+# Every piece is optional: a missing file falls back to the dialogue_v2 look.
+const CHAT_V3_DIR := "res://assets/ui/chat_v3/"
+const BUST_OVERHANG := 70.0  # how far the bust juts LEFT of the panel edge
+# Keep the ChatBox emotion portrait on the exact same screen-space rect as the
+# cutscene dialogue portrait. CutscenePlayer authors its UI at scale 2 on a
+# bottom-anchored 480x270 canvas, with this portrait rect inside that canvas.
+const CUTSCENE_UI_SCALE := 2.0
+const CUTSCENE_DIALOGUE_CANVAS_SIZE := Vector2(480.0, 270.0)
+const CUTSCENE_PORTRAIT_RECT := Rect2(0.0, 62.0, 158.0, 208.0)
 const TEX_CHOICE_CURSOR_PATH  := "res://assets/ui/dialogue_choice_clean/choice_cursor.png"
 const TEX_CHOICE_HILITE_PATH  := "res://assets/ui/dialogue_choice_clean/choice_highlight.png"
 const TEX_CHOICE_ANCHOR_PATH  := "res://assets/ui/dialogue_choice_clean/choice_anchor.png"
@@ -24,23 +34,18 @@ const TEX_CHOICE_EDGE_LEFT_PATH := "res://assets/ui/dialogue_choice_clean/choice
 const TEX_CHOICE_EDGE_RIGHT_PATH := "res://assets/ui/dialogue_choice_clean/choice_edge_right.png"
 const TEX_DIVIDER_PATH        := "res://assets/ui/dialogue_v2/divider_gem.png"
 
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 const BUBBLE_RADIUS    := 5
 const BUBBLE_MAX_RATIO_NPC := 0.90
 const BUBBLE_MAX_RATIO_PLR := 0.68
 const AVATAR_SIZE      := 20.0
 const AVATAR_GAP       := 4.0
 const FONT_SIZE        := 8
-<<<<<<< HEAD
-const DOT_INTERVAL     := 0.38
-=======
 const DIALOGUE_FONT_SIZE := 9
 const NAME_FONT_SIZE     := 10
 const OPTION_FONT_SIZE   := 9
 const DOT_INTERVAL     := 0.38
 const DIALOGUE_CHARS_PER_SECOND := 44.0
 const UI_SCALE := 1.78
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 const COLOR_NPC_BG     := Color(0.09, 0.07, 0.20, 0.95)
 const COLOR_NPC_BORDER := Color(0.78, 0.60, 0.26, 0.65)
@@ -49,30 +54,18 @@ const COLOR_PLR_BORDER := Color(0.52, 0.62, 0.82, 0.55)
 const COLOR_TEXT       := Color(0.93, 0.88, 0.75, 1.00)
 
 # Option bubble colours
-<<<<<<< HEAD
-const COLOR_OPT_BG_DIM     := Color(0.14, 0.11, 0.28, 0.38)
-const COLOR_OPT_BG_LIT     := Color(0.22, 0.18, 0.42, 0.95)
-const COLOR_OPT_BORDER_DIM := Color(0.52, 0.62, 0.82, 0.22)
-const COLOR_OPT_BORDER_LIT := Color(0.72, 0.82, 1.00, 0.85)
-const COLOR_OPT_TEXT_DIM   := Color(0.93, 0.88, 0.75, 0.38)
-const COLOR_OPT_TEXT_LIT   := Color(0.93, 0.88, 0.75, 1.00)
-const COLOR_OPT_ARROW      := Color(1.00, 0.85, 0.45, 1.00)
-
-const OPT_ROW_H := 14.0   # height of each option row (px)
-const OPT_SEP   := 2.0    # separation between rows
-=======
 const COLOR_OPT_BG_DIM     := Color(0, 0, 0, 0)
 const COLOR_OPT_BG_LIT     := Color(0.55, 0.43, 0.24, 0.50)
 const COLOR_OPT_BORDER_DIM := Color(0, 0, 0, 0)
 const COLOR_OPT_BORDER_LIT := Color(1.00, 0.77, 0.30, 0.80)
 const COLOR_OPT_TEXT_DIM   := Color(0.84, 0.78, 0.64, 0.88)
 const COLOR_OPT_TEXT_LIT := Color(0.10, 0.08, 0.03, 1.0)
+const COLOR_OPT_TEXT_LIT_GLOW := Color(1.0, 0.87, 0.58, 1.0)  # frameless menu: gold text over the soft glow
 const COLOR_OPT_TEXT_SEEN  := Color(0.55, 0.51, 0.44, 0.70)  # an option already explored
 const COLOR_OPT_ARROW      := Color(1.00, 0.85, 0.45, 1.00)
 
 const OPT_ROW_H := 18.0   # height of each option row (px)
 const OPT_SEP   := 0.0    # separation between rows
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 const OPT_GAP   := 5.0    # gap between options panel and neighbours
 
 var _npc_name      : String = ""
@@ -91,13 +84,6 @@ var _scroll_countdown : int    = 0      # frames remaining to force-scroll to bo
 # Options state
 var _options      : Array[String]      = []
 var _selected_opt : int                = 0
-<<<<<<< HEAD
-var _opt_rows     : Array[Node]        = []
-var _opt_styles   : Array[StyleBoxFlat]= []
-var _opt_cursors  : Array[CanvasItem]  = []
-var _opt_labels   : Array[Label]       = []
-var _opt_container: VBoxContainer      = null
-=======
 
 # Conversation-tree (select-flow) state — when set, there is no free typing and
 # every line comes from the pre-authored tree assembled by DialogueAssembler
@@ -112,6 +98,7 @@ var _quest_refresh_connected: bool = false
 var _talk_notified  : bool       = false # fired notify_npc_talked once for the current tree beat
 var _tree_has_quest_reveal: bool = false # quest trees must reach their reveal node
 var _visited_nodes  : Dictionary = {}    # node ids the player has already reached
+var _closing: bool = false
 var _opt_rows     : Array[Node]        = []
 var _opt_styles   : Array[StyleBoxFlat]= []
 var _opt_cursors  : Array[CanvasItem]  = []
@@ -125,10 +112,11 @@ var _choice_corners: Array[TextureRect] = []
 var _choice_edges: Array[TextureRect] = []
 var _screen_dim: ColorRect             = null
 var _nameplate: TextureRect            = null
-var _dialogue_label: Label             = null
+var _dialogue_label: RichTextLabel     = null  # ScrollingDialogueText — fixed font, scrolls when long
 var _divider: TextureRect              = null
 var _leaf_waiting := false
 var _dialogue_revealing := false
+var _announcing := false   # chat hidden while the reward ceremony plays
 var _dialogue_visible_chars := 0.0
 var _pending_tree_labels: Array = []
 var _pending_tree_leaf := false
@@ -143,12 +131,27 @@ var _tex_choice_fill: Texture2D = null
 var _tex_choice_corners: Array[Texture2D] = []
 var _tex_choice_edges: Array[Texture2D] = []
 var _tex_divider: Texture2D = null
+
+# ── chat_v3 (gold+cyan redesign) ──
+var _chat_v3 := false
+var _tex_nameplate_v3: Texture2D = null
+var _tex_highlight_v3: Texture2D = null
+var _nameplate_v3: Control = null
+var _continue_gem: TextureRect = null
+
+# ── frameless option menu (user-approved mockup): no frame at all — a soft
+# edge-fading haze keeps the floating text readable, the selected row gets a
+# warm gold glow wash plus a decorative tapered-gold underline. ──
+var _tex_option_haze: Texture2D = null
+var _tex_option_glow: Texture2D = null
+var _tex_option_underline: Texture2D = null
+var _choice_haze: TextureRect = null
+var _opt_sep: float = OPT_SEP  # frameless menu opens this up for breathing room
 var _player_camera: Camera2D = null
 var _staged_camera: Camera2D = null
 var _conversation_player: Node2D = null
 var _conversation_npc: Node2D = null
 var _choice_prompt: Node2D = null
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 # Layout cache (set in _layout, used when showing/hiding options)
 var _ib_x          : float = 0.0
@@ -156,10 +159,7 @@ var _ib_w          : float = 0.0
 var _input_top     : float = 0.0   # top y of the input bar
 var _scroll_y      : float = 0.0   # top y of the chat scroll
 var _scroll_normal_h: float = 0.0  # scroll height when no options shown
-<<<<<<< HEAD
-=======
 var _choice_rect   : Rect2 = Rect2()
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 @onready var _panel:        TextureRect     = $Panel
 @onready var _gem:          TextureRect     = $Gem
@@ -175,13 +175,11 @@ var _choice_rect   : Rect2 = Rect2()
 
 func _ready() -> void:
 	layer   = 64
+	add_to_group("active_chatbox")
 	transform = Transform2D.IDENTITY.scaled(Vector2(UI_SCALE, UI_SCALE))  # authored near 480x270
 	visible = false
 	_default_portrait_texture = _npc_portrait.texture
-<<<<<<< HEAD
-=======
 	_build_dialogue_v2_nodes()
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	_opt_container = VBoxContainer.new()
 	_opt_container.add_theme_constant_override("separation", int(OPT_SEP))
 	_opt_container.visible = false
@@ -193,8 +191,6 @@ func _ready() -> void:
 
 func _on_input_text_changed(_new_text: String) -> void:
 	_apply_options_layout()
-<<<<<<< HEAD
-=======
 
 func _build_dialogue_v2_nodes() -> void:
 	_tex_dialogue_panel = load(TEX_DIALOGUE_PANEL_PATH) as Texture2D
@@ -223,6 +219,42 @@ func _build_dialogue_v2_nodes() -> void:
 	]
 	_tex_divider = load(TEX_DIVIDER_PATH) as Texture2D
 
+	# ── chat_v3 overrides (user-approved mockup: gold + cyan gems, frameless
+	# tall portrait). Any missing piece keeps the dialogue_v2 fallback. ──
+	_chat_v3 = ResourceLoader.exists(CHAT_V3_DIR + "dialogue_panel.png")
+	if _chat_v3:
+		_tex_dialogue_panel = _v3_tex("dialogue_panel.png", _tex_dialogue_panel)
+		_tex_choice_cursor = _v3_tex("cursor_gem.png", _tex_choice_cursor)
+		_tex_nameplate_v3 = _v3_tex("nameplate.png", null)
+		_tex_highlight_v3 = _v3_tex("option_highlight.png", null)
+		var menu_tex := _v3_tex("menu_frame.png", null)
+		if menu_tex != null:
+			# One nine-slice sheet feeds the existing modular frame nodes:
+			# corners stay 1:1, the straight rails stretch invisibly.
+			var mw := float(menu_tex.get_width())
+			var mh := float(menu_tex.get_height())
+			var c := 96.0   # corner extent in texture px
+			var t := 44.0   # rail thickness in texture px
+			_tex_choice_corners = [
+				_atlas(menu_tex, Rect2(0, 0, c, c)),
+				_atlas(menu_tex, Rect2(mw - c, 0, c, c)),
+				_atlas(menu_tex, Rect2(0, mh - c, c, c)),
+				_atlas(menu_tex, Rect2(mw - c, mh - c, c, c)),
+			]
+			_tex_choice_edges = [
+				_atlas(menu_tex, Rect2(c, 0, mw - 2.0 * c, t)),
+				_atlas(menu_tex, Rect2(c, mh - t, mw - 2.0 * c, t)),
+				_atlas(menu_tex, Rect2(0, c, t, mh - 2.0 * c)),
+				_atlas(menu_tex, Rect2(mw - t, c, t, mh - 2.0 * c)),
+			]
+			_tex_choice_fill = _atlas(menu_tex, Rect2(t, t, mw - 2.0 * t, mh - 2.0 * t))
+		_tex_choice_jewel = _v3_tex("edge_ornament.png", _tex_choice_jewel)
+		# Frameless option menu pieces — when the haze exists, the nine-slice
+		# frame above stays loaded but unused (legacy fallback only).
+		_tex_option_haze = _v3_tex("option_haze.png", null)
+		_tex_option_glow = _v3_tex("option_glow.png", null)
+		_tex_option_underline = _v3_tex("option_underline.png", null)
+
 	_screen_dim = ColorRect.new()
 	_screen_dim.color = Color(0.0, 0.0, 0.0, 0.42)
 	_screen_dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -243,15 +275,15 @@ func _build_dialogue_v2_nodes() -> void:
 	add_child(_nameplate)
 	move_child(_nameplate, _npc_label.get_index())
 
-	_dialogue_label = Label.new()
-	_dialogue_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_dialogue_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	_dialogue_label.add_theme_font_size_override("font_size", DIALOGUE_FONT_SIZE)
-	_dialogue_label.add_theme_color_override("font_color", COLOR_TEXT)
+	# Long lines never shrink the font — the passage scrolls instead (intro
+	# slides mechanics: auto-follow the typewriter, wheel/drag to re-read).
+	_dialogue_label = ScrollingDialogueTextScript.new()
+	_dialogue_label.add_theme_font_size_override("normal_font_size", DIALOGUE_FONT_SIZE)
+	_dialogue_label.add_theme_color_override("default_color", COLOR_TEXT)
 	_dialogue_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.82))
 	_dialogue_label.add_theme_constant_override("shadow_offset_x", 1)
 	_dialogue_label.add_theme_constant_override("shadow_offset_y", 1)
-	_dialogue_label.add_theme_constant_override("line_spacing", 2)
+	_dialogue_label.add_theme_constant_override("line_separation", 2)
 	add_child(_dialogue_label)
 
 	_divider = TextureRect.new()
@@ -277,7 +309,9 @@ func _build_dialogue_v2_nodes() -> void:
 		var edge := TextureRect.new()
 		edge.texture = texture
 		edge.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		edge.stretch_mode = TextureRect.STRETCH_TILE
+		# v3 rails are straight by design — plain scaling never shows a seam;
+		# the legacy edge strips are patterned and still need tiling.
+		edge.stretch_mode = TextureRect.STRETCH_SCALE if _chat_v3 else TextureRect.STRETCH_TILE
 		edge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		edge.visible = false
 		add_child(edge)
@@ -316,6 +350,117 @@ func _build_dialogue_v2_nodes() -> void:
 	_choice_prompt.item_confirmed.connect(_on_choice_prompt_confirmed)
 	add_child(_choice_prompt)
 
+	if _chat_v3 and _tex_option_haze != null:
+		# Soft backdrop for the frameless response menu: pure gradient art, so
+		# stretching to any menu size is invisible.
+		_choice_haze = TextureRect.new()
+		_choice_haze.texture = _tex_option_haze
+		_choice_haze.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_choice_haze.stretch_mode = TextureRect.STRETCH_SCALE
+		_choice_haze.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_choice_haze.visible = false
+		add_child(_choice_haze)
+		# The option text container was created in _ready — slot the haze under it.
+		if _opt_container != null:
+			move_child(_choice_haze, _opt_container.get_index())
+		# Floating rows have no hairlines to separate them — extra spacing
+		# does that job instead (also leaves room for the underline, which
+		# hangs a few units below the selected row).
+		_opt_sep = 9.0
+		if _opt_container != null:
+			_opt_container.add_theme_constant_override("separation", int(_opt_sep))
+
+	if _chat_v3:
+		# Frameless tall portrait (visual-novel bust) standing ON TOP of the
+		# panel, like the cutscene presentation — the text area starts to its
+		# right, so nothing readable ever sits underneath it.
+		_portrait_fg.visible = false
+		_npc_portrait.clip_contents = false
+		_npc_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		_npc_portrait.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		move_child(_npc_portrait, _panel.get_index() + 1)
+		# The panel art bakes its own edge ornaments — the loose divider retires.
+		if _divider != null:
+			_divider.visible = false
+
+		# 3-slice nameplate host (ornate end caps stay 1:1 at any name width).
+		if _tex_nameplate_v3 != null:
+			_nameplate.visible = false
+			_nameplate_v3 = Control.new()
+			_nameplate_v3.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_mount_three_slice(_nameplate_v3, _tex_nameplate_v3, 0.16, 0.22)
+			add_child(_nameplate_v3)
+		# Name plaque + name render ABOVE the bust so the name never hides.
+		if _nameplate_v3 != null:
+			move_child(_nameplate_v3, get_child_count() - 1)
+		move_child(_npc_label, get_child_count() - 1)
+
+		# Soft-pulsing cyan "continue" indicator, bottom-right of the panel.
+		var continue_tex := _v3_tex("continue_gem.png", null)
+		if continue_tex != null:
+			_continue_gem = TextureRect.new()
+			_continue_gem.texture = continue_tex
+			_continue_gem.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			_continue_gem.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_continue_gem.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_continue_gem.visible = false
+			add_child(_continue_gem)
+			var pulse := create_tween().set_loops()
+			pulse.tween_property(_continue_gem, "modulate:a", 0.45, 0.75).set_trans(Tween.TRANS_SINE)
+			pulse.tween_property(_continue_gem, "modulate:a", 1.0, 0.75).set_trans(Tween.TRANS_SINE)
+
+
+func _v3_tex(file_name: String, fallback: Texture2D) -> Texture2D:
+	var path := CHAT_V3_DIR + file_name
+	if ResourceLoader.exists(path):
+		var texture := load(path) as Texture2D
+		if texture != null:
+			return texture
+	return fallback
+
+
+func _atlas(texture: Texture2D, region: Rect2) -> AtlasTexture:
+	var piece := AtlasTexture.new()
+	piece.atlas = texture
+	piece.region = region
+	return piece
+
+
+## Mount a 3-slice strip into `host`: ornate end caps keep their exact aspect
+## (width derived from the host's height), only the straight middle stretches.
+## Caps re-derive from the host size on every resize, so any width/height works.
+func _mount_three_slice(host: Control, texture: Texture2D, cap_frac_l: float, cap_frac_r: float) -> void:
+	var tw := float(texture.get_width())
+	var th := float(texture.get_height())
+	var cap_l_tex := tw * cap_frac_l
+	var cap_r_tex := tw * cap_frac_r
+
+	var left := TextureRect.new()
+	left.texture = _atlas(texture, Rect2(0, 0, cap_l_tex, th))
+	var mid := TextureRect.new()
+	mid.texture = _atlas(texture, Rect2(cap_l_tex, 0, tw - cap_l_tex - cap_r_tex, th))
+	var right := TextureRect.new()
+	right.texture = _atlas(texture, Rect2(tw - cap_r_tex, 0, cap_r_tex, th))
+	for piece in [left, mid, right]:
+		(piece as TextureRect).expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		(piece as TextureRect).stretch_mode = TextureRect.STRETCH_SCALE
+		(piece as TextureRect).mouse_filter = Control.MOUSE_FILTER_IGNORE
+		host.add_child(piece)
+
+	var relayout := func() -> void:
+		var h := host.size.y
+		var cap_l_w := h * cap_l_tex / th
+		var cap_r_w := h * cap_r_tex / th
+		left.position = Vector2.ZERO
+		left.size = Vector2(cap_l_w, h)
+		right.position = Vector2(host.size.x - cap_r_w, 0)
+		right.size = Vector2(cap_r_w, h)
+		mid.position = Vector2(cap_l_w, 0)
+		mid.size = Vector2(maxf(1.0, host.size.x - cap_l_w - cap_r_w), h)
+	host.resized.connect(relayout)
+	relayout.call()
+
+
 func _make_texture_style(
 	texture: Texture2D,
 	left: float,
@@ -337,63 +482,51 @@ func _make_texture_style(
 	style.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
 	style.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
 	return style
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
+
+func _cutscene_portrait_rect_in_chat_space(viewport_size: Vector2) -> Rect2:
+	var cutscene_design_size := viewport_size / CUTSCENE_UI_SCALE
+	var cutscene_root := Vector2(
+		(cutscene_design_size.x - CUTSCENE_DIALOGUE_CANVAS_SIZE.x) * 0.5,
+		cutscene_design_size.y - CUTSCENE_DIALOGUE_CANVAS_SIZE.y
+	)
+	var cutscene_to_chat_scale := CUTSCENE_UI_SCALE / UI_SCALE
+	return Rect2(
+		(cutscene_root + CUTSCENE_PORTRAIT_RECT.position) * cutscene_to_chat_scale,
+		CUTSCENE_PORTRAIT_RECT.size * cutscene_to_chat_scale
+	)
 
 func _layout() -> void:
-	var vp := get_viewport().get_visible_rect().size / UI_SCALE
+	var viewport_size := get_viewport().get_visible_rect().size
+	var vp := viewport_size / UI_SCALE
 	if _screen_dim != null:
 		_screen_dim.size = vp
 
 	var pw := minf(vp.x - 54.0, 414.0)
 	var ph := pw * (338.0 / 1412.0)
 	var px := (vp.x - pw) * 0.5
+	if _chat_v3:
+		# Center the COMBINED block (bust + panel): the bust juts BUST_OVERHANG
+		# left of the panel, so the panel shifts right by half of that to keep
+		# the whole composition symmetric in the viewport.
+		px = minf((vp.x - pw + BUST_OVERHANG) * 0.5, vp.x - pw - 10.0)
 	var py := vp.y - ph - 17.0
 
 	_panel.size     = Vector2(pw, ph)
 	_panel.position = Vector2(px, py)
 
-<<<<<<< HEAD
-	var gem_h := ph * 0.70
-	var gem_w := gem_h * (46.0 / 252.0)
-	_gem.size     = Vector2(gem_w, gem_h)
-	_gem.position = Vector2(px + pw - gem_w - 5.0, py + 8.0)
-
-	var pf_h   := ph * 1.08
-	var pf_w   := pf_h * (317.0 / 443.0)
-	var pf_pos := Vector2(px, py - (pf_h - ph) * 0.5 - 10.0)
-	_portrait_bg.size     = Vector2(pf_w, pf_h)
-	_portrait_bg.position = pf_pos
-	_portrait_fg.size     = Vector2(pf_w, pf_h)
-	_portrait_fg.position = pf_pos
-
-	var np_w := pf_w * 0.82
-	var np_h := np_w * (821.0 / 517.0)
-	_npc_portrait.size     = Vector2(np_w, np_h)
-	_npc_portrait.position = Vector2(pf_pos.x + (pf_w - np_w) * 0.5,
-									 pf_pos.y + pf_h * 0.05 - 10.0)
-
-	var ib_x := px + pf_w + 24.0
-	var ib_w := px + pw - ib_x - 60.0
-=======
-	var pf_h := minf(ph + 22.0, 108.0)
-	var pf_w := pf_h * (346.0 / 436.0)
-	var pf_pos := Vector2(px + 8.0, py - 8.0)
-	_portrait_fg.size     = Vector2(pf_w, pf_h)
-	_portrait_fg.position = pf_pos
-
-	var np_w := pf_w * 0.70
-	var np_h := pf_h * 0.95
-	_npc_portrait.size = Vector2(np_w, np_h)
-	_npc_portrait.position = Vector2(
-		pf_pos.x + (pf_w - np_w) * 0.5,
-		pf_pos.y + (pf_h - np_h) * 0.5
-	)
-	_npc_portrait.clip_contents = true
-	_npc_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	var portrait_rect := _cutscene_portrait_rect_in_chat_space(viewport_size)
+	_npc_portrait.position = portrait_rect.position
+	_npc_portrait.size = portrait_rect.size
+	_npc_portrait.clip_contents = false
+	_npc_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	var pf_pos := portrait_rect.position
+	var pf_w := portrait_rect.size.x
+	if not _chat_v3:
+		_portrait_fg.position = portrait_rect.position
+		_portrait_fg.size = portrait_rect.size
 
 	var ib_x := px + 76.0
 	var ib_w := px + pw - ib_x - 22.0
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	var ib_h := ib_w * (83.0 / 710.0)
 	var ib_y := py + ph - ib_h - 6.0
 	_input_bar.size     = Vector2(ib_w, ib_h)
@@ -409,24 +542,28 @@ func _layout() -> void:
 	_send_btn.size     = Vector2(leaf_w, ib_h)
 	_send_btn.position = Vector2(ib_x + ib_w - leaf_w, ib_y)
 
-<<<<<<< HEAD
-	var label_h := 10.0
-	_npc_label.size     = Vector2(pf_w, label_h)
-	_npc_label.position = Vector2(pf_pos.x, pf_pos.y + pf_h - label_h - 12.0)
-=======
 	_apply_nameplate_layout(px, py, pw, pf_pos, pf_w)
 
 	if _dialogue_label != null:
-		var text_x := maxf(px + 104.0, pf_pos.x + pf_w + 22.0)
-		var text_y := py + 31.0
-		var text_right_pad := 36.0
-		_dialogue_label.position = Vector2(text_x, text_y - 6.0)
-		_dialogue_label.size = Vector2(maxf(96.0, px + pw - text_x - text_right_pad), maxf(36.0, ph - 53.0))
-		_fit_dialogue_label(_dialogue_label.text)
+		if _chat_v3:
+			# Text clears the tall bust AND the nameplate (the plaque hangs
+			# ~20 units into the panel); short lines center vertically, long
+			# passages fill the area and scroll (font size never changes).
+			var text_x := maxf(px + 92.0, pf_pos.x + pf_w + 16.0)
+			_dialogue_label.set_area(
+				Rect2(text_x, py + 24.0, maxf(96.0, px + pw - text_x - 30.0), maxf(36.0, ph - 40.0)), true)
+		else:
+			var text_x := maxf(px + 104.0, pf_pos.x + pf_w + 22.0)
+			_dialogue_label.set_area(
+				Rect2(text_x, py + 25.0, maxf(96.0, px + pw - text_x - 36.0), maxf(36.0, ph - 53.0)), false)
 
-	if _divider != null:
+	if _divider != null and not _chat_v3:
 		_divider.size = Vector2(104.0, 16.0)
 		_divider.position = Vector2(px + pw * 0.5 - 52.0, py + ph - 24.0)
+
+	if _continue_gem != null:
+		_continue_gem.size = Vector2(20.0, 26.0)
+		_continue_gem.position = Vector2(px + pw - 34.0, py + ph - 36.0)
 
 	var choice_w := minf(210.0, vp.x * 0.45)
 	var choice_h := 108.0
@@ -457,21 +594,39 @@ func _apply_nameplate_layout(px: float, py: float, pw: float, pf_pos: Vector2, p
 	var name_text := _npc_label.text.strip_edges()
 	var font_size := NAME_FONT_SIZE
 	var name_left := pf_pos.x + pf_w - 14.0
+	if _chat_v3:
+		# The bust now stands OVER the panel, so the plaque tucks just right of
+		# it (cutscene style) — the name itself always stays clear of the art.
+		name_left = pf_pos.x + pf_w - 10.0
 	var name_max_w := maxf(98.0, minf(pw * 0.48, maxf(98.0, px + pw - name_left - 92.0)))
 	var desired_w := 98.0
 	if not name_text.is_empty():
-		desired_w = font.get_string_size(name_text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size).x + 30.0
+		desired_w = font.get_string_size(name_text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size).x + (56.0 if _chat_v3 else 30.0)
 	var name_w := clampf(desired_w, 98.0, name_max_w)
-	while font_size > 7 and font.get_string_size(name_text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size).x > name_w - 22.0:
+	while font_size > 7 and font.get_string_size(name_text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size).x > name_w - (44.0 if _chat_v3 else 22.0):
 		font_size -= 1
 
-	_nameplate.size = Vector2(name_w, 23.0)
-	_nameplate.position = Vector2(name_left, py - 6.0)
+	# The panel art bakes its visible gold border ~8 design units below the
+	# rect top — the plaque centers on that LINE, straddling it evenly.
+	var plate_y := py + 8.0 - 11.5
+	if _nameplate_v3 != null:
+		_nameplate_v3.position = Vector2(name_left, plate_y)
+		_nameplate_v3.size = Vector2(name_w, 23.0)
+	else:
+		_nameplate.size = Vector2(name_w, 23.0)
+		_nameplate.position = Vector2(name_left, py - 6.0)
 
 	var label_h := 12.0
-	_npc_label.size = Vector2(maxf(24.0, name_w - 20.0), label_h)
-	_npc_label.position = Vector2(name_left + 10.0, py - 2.0)
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
+	if _chat_v3:
+		# Center the name across the plaque's straight middle (between the
+		# asymmetric end caps: left ~16%, right ~22% of the width).
+		var cap_l := name_w * 0.16
+		var cap_r := name_w * 0.22
+		_npc_label.size = Vector2(maxf(24.0, name_w - cap_l - cap_r), label_h)
+		_npc_label.position = Vector2(name_left + cap_l, plate_y + (23.0 - label_h) * 0.5)
+	else:
+		_npc_label.size = Vector2(maxf(24.0, name_w - 20.0), label_h)
+		_npc_label.position = Vector2(name_left + 10.0, py - 2.0)
 	_npc_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_npc_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_npc_label.clip_text = true
@@ -488,54 +643,9 @@ func _apply_nameplate_layout(px: float, py: float, pw: float, pf_pos: Vector2, p
 	_npc_label.add_theme_constant_override("shadow_offset_x", 1)
 	_npc_label.add_theme_constant_override("shadow_offset_y", 1)
 
-func _fit_dialogue_label(text: String) -> void:
-	if _dialogue_label == null:
-		return
-	var font := ThemeDB.fallback_font
-	var font_size := DIALOGUE_FONT_SIZE
-	var available_h := maxf(1.0, _dialogue_label.size.y)
-	var available_w := maxf(1.0, _dialogue_label.size.x)
-	while font_size > 7:
-		var line_h := font.get_height(font_size) + 2.0
-		var required_h := _estimate_wrapped_line_count(text, font, font_size, available_w) * line_h
-		if required_h <= available_h:
-			break
-		font_size -= 1
-	_dialogue_label.add_theme_font_size_override("font_size", font_size)
-
-func _estimate_wrapped_line_count(text: String, font: Font, font_size: int, width: float) -> int:
-	if text.strip_edges().is_empty():
-		return 1
-	var lines := 1
-	var current_w := 0.0
-	var space_w := font.get_string_size(" ", HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size).x
-	for paragraph in text.split("\n"):
-		if paragraph.is_empty():
-			lines += 1
-			current_w = 0.0
-			continue
-		for word in paragraph.split(" ", false):
-			var word_w := font.get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size).x
-			var extra_w := 0.0 if current_w <= 0.0 else space_w
-			if current_w > 0.0 and current_w + extra_w + word_w > width:
-				lines += 1
-				current_w = word_w
-			else:
-				current_w += extra_w + word_w
-		current_w = 0.0
-	return maxi(1, lines)
-
-	_ib_x           = ib_x
-	_ib_w           = ib_w
-	_input_top      = ib_y - 5.0
-	_scroll_y       = py + 22.0
-	_scroll_normal_h = _input_top - _scroll_y - 10.0
-
-	_chat_scroll.size     = Vector2(ib_w, _scroll_normal_h)
-	_chat_scroll.position = Vector2(ib_x, _scroll_y)
-	_style_scroll()
-	_messages.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_messages.add_theme_constant_override("separation", 5)
+# (The old _fit_dialogue_label font-shrinking was retired: the passage keeps
+# its font size and SCROLLS via ScrollingDialogueText when it outgrows the
+# panel — the same mechanics the intro slides use.)
 
 func _style_input() -> void:
 	var style := StyleBoxFlat.new()
@@ -679,6 +789,8 @@ func _set_portrait_for_emotion(emotion: String) -> void:
 		normalized = "neutral"
 	if texture == null:
 		texture = _default_portrait_texture
+	# Match cutscene portraits: use the source emotion art unchanged and let the
+	# TextureRect fit the whole image while preserving its aspect ratio.
 	_npc_portrait.texture = texture
 	if not normalized.is_empty():
 		print("[ChatBox] portrait npc=%s emotion=%s" % [_npc_id, normalized])
@@ -701,55 +813,41 @@ func _normalize_emotion(emotion: String) -> String:
 func _show_options(raw_options: Array) -> void:
 	_clear_options()
 	_selected_opt = 0
-<<<<<<< HEAD
-=======
 	_leaf_waiting = false
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 	for opt in raw_options:
 		_options.append(str(opt))
 
 	for i in range(_options.size()):
-<<<<<<< HEAD
-		var label_text := _options[i]
-
-=======
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 		var panel := PanelContainer.new()
 		panel.custom_minimum_size = Vector2(0, OPT_ROW_H)
 		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		panel.mouse_filter = Control.MOUSE_FILTER_STOP
 
+		var frameless := _choice_haze != null
 		var sbox := StyleBoxFlat.new()
-<<<<<<< HEAD
-		sbox.set_border_width_all(1)
-		sbox.set_corner_radius_all(3)
-		sbox.content_margin_left   = 8.0
-		sbox.content_margin_right  = 6.0
-		sbox.content_margin_top    = 2.0
-		sbox.content_margin_bottom = 2.0
-		panel.add_theme_stylebox_override("panel", sbox)
-
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 3)
-		panel.add_child(row)
-
-		var cursor := Control.new()
-		cursor.custom_minimum_size = Vector2(7, 9)
-		cursor.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		cursor.script = MenuCursorScript
-=======
 		sbox.bg_color = Color(0, 0, 0, 0)
-		sbox.border_color = Color(0.72, 0.64, 0.50, 0.20)
-		sbox.border_width_bottom = 1
-		sbox.content_margin_left   = 6.0
-		sbox.content_margin_right  = 6.0
-		sbox.content_margin_top    = 1.0
-		sbox.content_margin_bottom = 1.0
+		# Frameless menu: floating text, no hairline separators between rows,
+		# slightly wider side padding so the glow/underline get room to breathe.
+		sbox.border_color = Color(0, 0, 0, 0) if frameless else Color(0.72, 0.64, 0.50, 0.20)
+		sbox.border_width_bottom = 0 if frameless else 1
+		sbox.content_margin_left   = 10.0 if frameless else 6.0
+		sbox.content_margin_right  = 10.0 if frameless else 6.0
+		sbox.content_margin_top    = 2.0 if frameless else 1.0
+		sbox.content_margin_bottom = 2.0 if frameless else 1.0
 		panel.add_theme_stylebox_override("panel", sbox)
 
 		var highlight := Panel.new()
-		highlight.add_theme_stylebox_override("panel", _make_texture_style(_tex_choice_hilite, 13.0, 5.0, 13.0, 5.0))
+		if frameless and _tex_option_glow != null:
+			# Soft warm-gold wash fading out at the edges — a glow, not a bar.
+			highlight.add_theme_stylebox_override("panel", _make_texture_style(_tex_option_glow, 0.0, 0.0, 0.0, 0.0))
+		elif _chat_v3 and _tex_highlight_v3 != null:
+			# 3-slice gold bar: ornate pointed caps stay 1:1, only the uniform
+			# gradient middle stretches with the row width.
+			highlight.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+			_mount_three_slice(highlight, _tex_highlight_v3, 0.11, 0.11)
+		else:
+			highlight.add_theme_stylebox_override("panel", _make_texture_style(_tex_choice_hilite, 13.0, 5.0, 13.0, 5.0))
 		highlight.set_anchors_preset(Control.PRESET_FULL_RECT)
 		highlight.offset_left = -3.0
 		highlight.offset_top = -2.0
@@ -757,6 +855,26 @@ func _show_options(raw_options: Array) -> void:
 		highlight.offset_bottom = 2.0
 		highlight.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		panel.add_child(highlight)
+
+		# Simple gold underline beneath the SELECTED option: brightest at the
+		# center, fading out to both ends — a pure smooth gradient, so a plain
+		# stretched TextureRect is distortion-free at any width. It lives
+		# INSIDE the highlight (a plain Panel, not a container — a
+		# PanelContainer would force-fit it to the whole row) and inherits its
+		# lit-only visibility.
+		if frameless and _tex_option_underline != null:
+			var underline := TextureRect.new()
+			underline.texture = _tex_option_underline
+			underline.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			underline.stretch_mode = TextureRect.STRETCH_SCALE
+			underline.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			underline.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+			underline.offset_left = 8.0
+			underline.offset_right = -8.0
+			# Hangs just below the glow's bottom edge, clear of the text.
+			underline.offset_top = -1.0
+			underline.offset_bottom = 4.0
+			highlight.add_child(underline)
 
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 5)
@@ -771,21 +889,15 @@ func _show_options(raw_options: Array) -> void:
 		cursor.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		cursor.custom_minimum_size = Vector2(14, 14)
 		cursor.size_flags_vertical = Control.SIZE_SHRINK_CENTER
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 		row.add_child(cursor)
 
 		var lbl := Label.new()
 		lbl.size_flags_vertical   = Control.SIZE_SHRINK_CENTER
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-<<<<<<< HEAD
-		lbl.clip_text             = true
-		lbl.add_theme_font_size_override("font_size", FONT_SIZE)
-=======
 		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		lbl.clip_text = false
 		lbl.add_theme_font_size_override("font_size", OPTION_FONT_SIZE)
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 		lbl.add_theme_constant_override("shadow_offset_x", 1)
 		lbl.add_theme_constant_override("shadow_offset_y", 1)
 		row.add_child(lbl)
@@ -801,10 +913,7 @@ func _show_options(raw_options: Array) -> void:
 		_opt_rows.append(panel)
 		_opt_styles.append(sbox)
 		_opt_cursors.append(cursor)
-<<<<<<< HEAD
-=======
 		_opt_highlights.append(highlight)
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 		_opt_labels.append(lbl)
 
 	_update_option_highlight()
@@ -813,24 +922,6 @@ func _show_options(raw_options: Array) -> void:
 func _apply_options_layout() -> void:
 	if _options.is_empty() or _chat_input == null:
 		_opt_container.visible = false
-<<<<<<< HEAD
-		_chat_scroll.size.y = _scroll_normal_h
-		return
-	if not _chat_input.text.is_empty():
-		# options hidden while typing — restore scroll but don't show container
-		_opt_container.visible = false
-		_chat_scroll.size.y = _scroll_normal_h
-		return
-	var n       := _options.size()
-	var opt_h   := n * OPT_ROW_H + (n - 1) * OPT_SEP
-	var opt_y   := _input_top - OPT_GAP - opt_h
-	_opt_container.position = Vector2(_ib_x, opt_y)
-	_opt_container.size     = Vector2(_ib_w, opt_h)
-	_opt_container.visible  = true
-	_chat_scroll.size.y     = max(opt_y - OPT_GAP - _scroll_y, 20.0)
-	_scroll_to_bottom()
-
-=======
 		_set_choice_frame_visible(false)
 		_chat_scroll.size.y = _scroll_normal_h
 		return
@@ -863,7 +954,7 @@ func _apply_options_layout() -> void:
 		var row_h := maxf(OPT_ROW_H, lines * line_h + 4.0)
 		row_heights.append(row_h)
 		opt_h += row_h
-	opt_h += maxf(0.0, float(n - 1)) * OPT_SEP
+	opt_h += maxf(0.0, float(n - 1)) * _opt_sep
 	var choice_h := maxf(opt_h + 54.0, 104.0)
 	var choice_x := vp.x - choice_w - 18.0
 	var choice_y := maxf(20.0, _panel.position.y - choice_h - 20.0)
@@ -884,6 +975,9 @@ func _apply_options_layout() -> void:
 	_scroll_to_bottom()
 
 func _layout_choice_frame(rect: Rect2) -> void:
+	if _chat_v3:
+		_layout_choice_frame_v3(rect)
+		return
 	if _choice_panel_bg != null:
 		_choice_panel_bg.position = rect.position + Vector2(11.0, 10.0)
 		_choice_panel_bg.size = Vector2(maxf(1.0, rect.size.x - 22.0), maxf(1.0, rect.size.y - 20.0))
@@ -915,23 +1009,71 @@ func _layout_choice_frame(rect: Rect2) -> void:
 		_choice_anchor.position = rect.position + Vector2(-13.0, rect.size.y * 0.5 - 7.0)
 		_choice_anchor.size = Vector2(18.0, 14.0)
 
+
+## chat_v3 layout. Frameless mode (user-approved mockup): no frame at all —
+## only the soft haze backdrop, expanded past the rect so its fade bleeds out.
+## The nine-slice path below remains as the fallback when the haze art is
+## missing: corner pieces at their true texture aspect (96 tex px = 27 design
+## units at the 3.56 tex-per-unit density), straight rails stretched between.
+func _layout_choice_frame_v3(rect: Rect2) -> void:
+	if _choice_haze != null:
+		_choice_haze.position = rect.position - Vector2(16.0, 12.0)
+		_choice_haze.size = rect.size + Vector2(32.0, 24.0)
+		return
+	var cs := 27.0   # 96 / 3.56
+	var th := 12.4   # 44 / 3.56
+	var x := rect.position.x
+	var y := rect.position.y
+	var w := rect.size.x
+	var h := rect.size.y
+
+	if _choice_panel_bg != null:
+		_choice_panel_bg.position = rect.position + Vector2(8.0, 8.0)
+		_choice_panel_bg.size = Vector2(maxf(1.0, w - 16.0), maxf(1.0, h - 16.0))
+
+	if _choice_edges.size() >= 4:
+		_set_edge(_choice_edges[0], Vector2(x + cs, y), Vector2(maxf(1.0, w - 2.0 * cs), th))
+		_set_edge(_choice_edges[1], Vector2(x + cs, y + h - th), Vector2(maxf(1.0, w - 2.0 * cs), th))
+		_set_edge(_choice_edges[2], Vector2(x, y + cs), Vector2(th, maxf(1.0, h - 2.0 * cs)))
+		_set_edge(_choice_edges[3], Vector2(x + w - th, y + cs), Vector2(th, maxf(1.0, h - 2.0 * cs)))
+
+	if _choice_corners.size() >= 4:
+		var corner_size := Vector2(cs, cs)
+		_choice_corners[0].position = Vector2(x, y)
+		_choice_corners[1].position = Vector2(x + w - cs, y)
+		_choice_corners[2].position = Vector2(x, y + h - cs)
+		_choice_corners[3].position = Vector2(x + w - cs, y + h - cs)
+		for corner in _choice_corners:
+			corner.size = corner_size
+
+	if _choice_jewel != null:
+		# The edge ornament (gold scrollwork + cyan gem) crowns the top edge.
+		_choice_jewel.size = Vector2(56.0, 18.0)
+		_choice_jewel.position = Vector2(x + w * 0.5 - 28.0, y - 9.0)
+
+	if _choice_anchor != null:
+		_choice_anchor.visible = false
+
 func _set_edge(edge: TextureRect, position: Vector2, size: Vector2) -> void:
 	edge.position = position
 	edge.size = size
 
 func _set_choice_frame_visible(show: bool) -> void:
+	# Frameless mode: the haze IS the whole backdrop — every frame piece stays off.
+	var framed := show and _choice_haze == null
+	if _choice_haze != null:
+		_choice_haze.visible = show
 	if _choice_panel_bg != null:
-		_choice_panel_bg.visible = show
+		_choice_panel_bg.visible = framed
 	for edge in _choice_edges:
-		edge.visible = show
+		edge.visible = framed
 	for corner in _choice_corners:
-		corner.visible = show
+		corner.visible = framed
 	if _choice_jewel != null:
-		_choice_jewel.visible = show
+		_choice_jewel.visible = framed
 	if _choice_anchor != null:
 		_choice_anchor.visible = false  # anchor arrow retired in the aaa_kit redesign
 
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 func _clear_options() -> void:
 	for row in _opt_rows:
 		if is_instance_valid(row):
@@ -939,49 +1081,40 @@ func _clear_options() -> void:
 	_opt_rows.clear()
 	_opt_styles.clear()
 	_opt_cursors.clear()
-<<<<<<< HEAD
-=======
 	_opt_highlights.clear()
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	_opt_labels.clear()
 	_options.clear()
 	if _opt_container != null:
 		_opt_container.visible = false
-<<<<<<< HEAD
-=======
 	_set_choice_frame_visible(false)
 	if _choice_prompt != null:
 		_choice_prompt.hide_prompt()
 		_choice_prompt.visible = false
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	_chat_scroll.size.y = _scroll_normal_h
 
 func _update_option_highlight() -> void:
+	var frameless := _choice_haze != null
 	for i in range(_opt_labels.size()):
 		var lit := (i == _selected_opt)
-<<<<<<< HEAD
-		_opt_styles[i].bg_color     = COLOR_OPT_BG_LIT     if lit else COLOR_OPT_BG_DIM
-		_opt_styles[i].border_color = COLOR_OPT_BORDER_LIT if lit else COLOR_OPT_BORDER_DIM
-		_opt_cursors[i].visible = lit
-		_opt_labels[i].text = _options[i]
-		_opt_labels[i].add_theme_color_override("font_color",
-			COLOR_OPT_TEXT_LIT if lit else COLOR_OPT_TEXT_DIM)
-		_opt_labels[i].add_theme_color_override("font_shadow_color",
-			Color(0, 0, 0, 0.55) if lit else Color(0, 0, 0, 0))
-=======
 		var seen := _option_leads_to_seen(i)
 		_opt_styles[i].bg_color = Color(0, 0, 0, 0)
-		_opt_styles[i].border_color = Color(0, 0, 0, 0) if lit else Color(0.72, 0.64, 0.50, 0.20)
+		if frameless:
+			_opt_styles[i].border_color = Color(0, 0, 0, 0)
+		else:
+			_opt_styles[i].border_color = Color(0, 0, 0, 0) if lit else Color(0.72, 0.64, 0.50, 0.20)
 		_opt_cursors[i].visible = true
 		_opt_cursors[i].modulate.a = 1.0 if lit else 0.0
 		_opt_highlights[i].visible = lit
 		_opt_labels[i].text = _format_option_label(i)
-		var col := COLOR_OPT_TEXT_LIT
+		# Over a soft glow the selected line reads best in bright warm gold;
+		# on the solid gold bar (framed fallback) it stays dark-on-gold.
+		var col := COLOR_OPT_TEXT_LIT_GLOW if frameless else COLOR_OPT_TEXT_LIT
 		if not lit:
 			col = COLOR_OPT_TEXT_SEEN if seen else COLOR_OPT_TEXT_DIM
 		_opt_labels[i].add_theme_color_override("font_color", col)
+		var lit_shadow := Color(0, 0, 0, 0.78) if frameless else Color(1, 0.92, 0.72, 0.35)
 		_opt_labels[i].add_theme_color_override("font_shadow_color",
-			Color(1, 0.92, 0.72, 0.35) if lit else Color(0, 0, 0, 0))
+			lit_shadow if lit else (Color(0, 0, 0, 0.66) if frameless else Color(0, 0, 0, 0)))
 
 # True if this option leads to a content node the player already explored — used
 # to grey it out + tick it so the player can see which topics they've covered.
@@ -1002,6 +1135,8 @@ func _format_option_label(index: int) -> String:
 	return "%d.  %s%s" % [index + 1, mark, _options[index]]
 
 func _play_open_effect() -> void:
+	AudioManager.play("cloth", -3.0)
+	AudioManager.play("ui_open", -4.0)
 	var animated: Array[CanvasItem] = [
 		_screen_dim,
 		_panel,
@@ -1050,6 +1185,7 @@ func _show_choice_prompt(items: Array[String]) -> void:
 
 func _on_choice_prompt_confirmed(_item: String, index: int) -> void:
 	if _tree_mode:
+		AudioManager.play("ui_select")
 		_tree_select(index)
 
 func _position_choice_prompt() -> void:
@@ -1196,6 +1332,7 @@ func open_tree(npc_name: String, npc_data: Dictionary, tree: Dictionary) -> void
 	_connect_quest_refresh()
 
 	GameManager.ui_blocking_input = true
+	AnnouncementCenter.set_conversation_active(true)
 	visible = true
 	_play_open_effect()
 	_enter_tree_node(_tree_start_node)
@@ -1252,11 +1389,12 @@ func _refresh_tree_if_due_at(node_id: String) -> String:
 func _set_dialogue_text(text: String, queued_labels: Array = [], queued_leaf: bool = false, instant: bool = false) -> void:
 	if _dialogue_label == null:
 		return
-	_dialogue_label.text = text
-	_fit_dialogue_label(text)
+	_dialogue_label.set_passage(text)
 	_pending_tree_labels = queued_labels.duplicate()
 	_pending_tree_leaf = queued_leaf
 	_leaf_waiting = false
+	if _continue_gem != null:
+		_continue_gem.visible = false
 	if instant:
 		# Going back to a node already seen: no typewriter, no waiting — show the
 		# line fully and the options/menu immediately.
@@ -1274,7 +1412,22 @@ func _set_dialogue_text(text: String, queued_labels: Array = [], queued_leaf: bo
 func _finish_dialogue_reveal() -> void:
 	_dialogue_revealing = false
 	if _dialogue_label != null:
-		_dialogue_label.visible_characters = -1
+		# Show everything and land on the LAST lines (a long passage scrolls;
+		# the reader can wheel/drag back up to re-read).
+		_dialogue_label.reveal_finished()
+	if _continue_gem != null:
+		# The line is fully readable — invite the next press.
+		_continue_gem.visible = _tree_mode and visible
+	# Rewards earned on this beat (items / hints / quests / companions) play as
+	# full-screen ceremonies now that the line has been read: hide the chat,
+	# run the queue one by one, then come back to exactly this spot.
+	if AnnouncementCenter.has_pending() and not _announcing:
+		_run_announcements_then_continue()
+		return
+	_show_pending_tree_ui()
+
+
+func _show_pending_tree_ui() -> void:
 	if not _pending_tree_labels.is_empty():
 		var labels := _pending_tree_labels.duplicate()
 		_pending_tree_labels.clear()
@@ -1284,11 +1437,45 @@ func _finish_dialogue_reveal() -> void:
 		_pending_tree_leaf = false
 		_leaf_waiting = true
 
+
+func _run_announcements_then_continue() -> void:
+	_announcing = true
+	visible = false
+	await AnnouncementCenter.play_queue()
+	if not is_inside_tree():
+		return  # conversation was torn down while the ceremony played
+	_announcing = false
+	visible = true
+	_play_return_effect()
+	_show_pending_tree_ui()
+
+
+## Soft re-entrance after a ceremony: fade the core dialogue elements back in.
+func _play_return_effect() -> void:
+	var animated: Array[CanvasItem] = [
+		_panel, _portrait_fg, _npc_portrait, _nameplate, _npc_label,
+		_dialogue_label, _divider,
+	]
+	var tween := create_tween()
+	for item in animated:
+		if item == null or not is_instance_valid(item):
+			continue
+		item.modulate.a = 0.0
+		tween.parallel().tween_property(item, "modulate:a", 1.0, 0.20)\
+			.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
 func _enter_tree_node(node_id: String) -> void:
 	node_id = _refresh_tree_if_due_at(node_id)
 	var node: Dictionary = _tree_nodes.get(node_id, {}) as Dictionary
 	if node.is_empty():
 		close()
+		return
+	# A moral choice NEVER plays inline in the tree: reaching a node whose
+	# options carry a quest_choice effect (and whose quest still awaits its
+	# decision) hands the whole moment to the full-screen ceremony instead.
+	var choice_quest_id := _pending_choice_quest_of(node)
+	if not choice_quest_id.is_empty():
+		_open_choice_ceremony(choice_quest_id)
 		return
 	# "Seen before" survives across conversation sessions (QuestManager, per NPC),
 	# not just navigation within the currently-open one.
@@ -1311,12 +1498,65 @@ func _enter_tree_node(node_id: String) -> void:
 
 	_tree_options = []
 	var labels: Array = []
-	for opt in (node.get("options", []) as Array):
-		if opt is Dictionary:
-			_tree_options.append(opt)
-			labels.append(str((opt as Dictionary).get("player_text", "...")))
+	if _npc_left_conversation():
+		# A moral choice (or any effect) just killed or removed this NPC. Show this
+		# node's line as the final beat, then offer a single way out — a departed NPC
+		# must never keep speaking or loop back to the top of its living tree.
+		_tree_options.append({"player_text": "Rời đi.", "goto": "__end__"})
+		labels.append("Rời đi.")
+	else:
+		for opt in (node.get("options", []) as Array):
+			if opt is Dictionary:
+				_tree_options.append(opt)
+				labels.append(str((opt as Dictionary).get("player_text", "...")))
 	_clear_options()
 	_set_dialogue_text(line, labels, labels.is_empty(), revisit)
+
+# The quest id of an UNRESOLVED moral choice hosted by this node — "" when the
+# node is not a choice node, or when that choice was already decided (a revisit
+# falls through to the normal tree flow).
+func _pending_choice_quest_of(node: Dictionary) -> String:
+	for opt in (node.get("options", []) as Array):
+		if not (opt is Dictionary):
+			continue
+		for eff in ((opt as Dictionary).get("effects", []) as Array):
+			if eff is Dictionary and str((eff as Dictionary).get("type", "")) == "quest_choice":
+				var quest_id := str((eff as Dictionary).get("quest_id", ""))
+				if not QuestManager.dialogue_choice_payload(quest_id).is_empty():
+					return quest_id
+	return ""
+
+
+# Close this chat and let the full-screen ceremony own the moral choice.
+func _open_choice_ceremony(quest_id: String) -> void:
+	var payload: Dictionary = QuestManager.dialogue_choice_payload(quest_id)
+	var portrait: Texture2D = _npc_portrait.texture if _npc_portrait != null else null
+	var npc_name := _npc_name
+	var tree := get_tree()
+	# Claim BEFORE closing: marks the ceremony open and drops the duplicate this
+	# quest queued into _pending_choices (notify_npc_talked queues the choice as
+	# a fallback the moment the quest-beat node revealed it — without the claim,
+	# QuestManager._process would pop that entry and open a SECOND ceremony the
+	# instant close() drops ui_blocking_input).
+	QuestManager.claim_choice_ceremony(quest_id)
+	close(true)  # hand-off: the ceremony owns AnnouncementCenter's window now
+	var view := MoralChoiceViewScript.new()
+	tree.root.add_child(view)
+	view.present(payload, npc_name, portrait)  # re-raises ui_blocking_input
+	view.closed.connect(func() -> void: QuestManager.release_choice_ceremony())
+
+
+# True when a dialogue effect has removed the NPC we're talking to from the world
+# (killed → corpse, or despawned/removed). Used to end the conversation gracefully
+# instead of letting a dead NPC keep speaking or loop back into its living tree.
+func _npc_left_conversation() -> bool:
+	if _npc_id.is_empty():
+		return false
+	if NarrativeState.should_hide_actor(_npc_id):
+		return true
+	if NarrativeState.actor_presentation(_npc_id) == "corpse":
+		return true
+	return NarrativeState.actor_state_name(_npc_id).strip_edges().to_lower() == "dead"
 
 # Award talk-XP for reaching a dialogue node. Quest beats (reveals == "quest") pay
 # the larger reward; world-layer lore nodes (w:* in the merged tree, or any node the
@@ -1335,34 +1575,9 @@ func _award_talk_xp(node_id: String, node: Dictionary, line: String) -> void:
 			category = "world"
 	if category.is_empty():
 		return
-	var result: Dictionary = GameManager.award_talk_xp(_npc_id, node_id, category)
-	if bool(result.get("awarded", false)):
-		_show_talk_xp_popup(category, int(result.get("amount", 0)), result.get("recipients", []) as Array)
-
-# A small floating "+XP" cue over the conversation. Authored in the ChatBox's
-# ~480x270 space (the layer carries a UI_SCALE transform).
-func _show_talk_xp_popup(category: String, amount: int, recipients: Array) -> void:
-	var label := Label.new()
-	var tag := "Nhiệm vụ" if category == "quest" else "Thế giới"
-	var who := "" if recipients.size() <= 1 else "  (cả đội)"
-	label.text = "+%d KN · %s%s" % [amount, tag, who]
-	label.add_theme_font_size_override("font_size", 11)
-	var col := Color(1.0, 0.85, 0.45) if category == "quest" else Color(0.55, 0.85, 1.0)
-	label.add_theme_color_override("font_color", col)
-	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
-	label.add_theme_constant_override("shadow_offset_x", 1)
-	label.add_theme_constant_override("shadow_offset_y", 1)
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.position = Vector2(170.0, 54.0)
-	label.size = Vector2(140.0, 16.0)
-	label.z_index = 50
-	add_child(label)
-	label.modulate.a = 0.0
-	var tween := create_tween()
-	tween.tween_property(label, "modulate:a", 1.0, 0.18)
-	tween.parallel().tween_property(label, "position:y", 40.0, 1.2).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tween.tween_property(label, "modulate:a", 0.0, 0.5).set_delay(0.4)
-	tween.tween_callback(label.queue_free)
+	# PartyHudView owns the feedback beside the persistent EXP bar via the
+	# talk_xp_awarded signal emitted by GameManager.
+	GameManager.award_talk_xp(_npc_id, node_id, category)
 
 func _tree_select(index: int) -> void:
 	if index < 0 or index >= _tree_options.size():
@@ -1430,17 +1645,14 @@ func _apply_item_effect(eff: Dictionary, give: bool) -> void:
 		if not InventoryManager.remove_item(item_id, count):
 			var item_name := str(InventoryManager.item_def(item_id).get("name", item_id))
 			InventoryManager._push_toast("Cần: %s" % item_name)
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 func _confirm_option() -> void:
 	if _options.is_empty() or _selected_opt >= _options.size():
 		return
-<<<<<<< HEAD
-=======
+	AudioManager.play("ui_select")
 	if _tree_mode:
 		_tree_select(_selected_opt)
 		return
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	var opt := _options[_selected_opt]
 	_clear_options()
 	_send_to_npc(opt)
@@ -1453,9 +1665,6 @@ func _scroll_to_bottom() -> void:
 # ── events ─────────────────────────────────────────────────────────────────────
 
 func _input(event: InputEvent) -> void:
-<<<<<<< HEAD
-	if not visible or _options.is_empty() or not _opt_container.visible:
-=======
 	if not visible:
 		return
 	if _tree_mode and _dialogue_revealing and event is InputEventKey and event.pressed and not event.echo:
@@ -1472,27 +1681,25 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 	if _options.is_empty() or not _opt_container.visible:
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	match event.keycode:
 		KEY_UP:
 			_selected_opt = (_selected_opt - 1 + _options.size()) % _options.size()
+			AudioManager.play("ui_move")
 			_update_option_highlight()
 			get_viewport().set_input_as_handled()
 		KEY_DOWN:
 			_selected_opt = (_selected_opt + 1) % _options.size()
+			AudioManager.play("ui_move")
 			_update_option_highlight()
 			get_viewport().set_input_as_handled()
-<<<<<<< HEAD
-=======
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			# In select flow there is no text field to submit, so confirm here.
 			if _tree_mode:
 				_confirm_option()
 				get_viewport().set_input_as_handled()
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 func _on_send(_text: String = "") -> void:
 	var msg := _chat_input.text.strip_edges()
@@ -1576,11 +1783,6 @@ func _on_stream_error(error: String) -> void:
 	print("[ChatBox] stream error: ", error)
 
 func _process(delta: float) -> void:
-<<<<<<< HEAD
-	if visible and not _chat_input.has_focus():
-		_chat_input.grab_focus()
-
-=======
 	if visible and not _tree_mode and _chat_input.visible and not _chat_input.has_focus():
 		_chat_input.grab_focus()
 
@@ -1590,11 +1792,15 @@ func _process(delta: float) -> void:
 	if _dialogue_revealing and _dialogue_label != null:
 		_dialogue_visible_chars += delta * DIALOGUE_CHARS_PER_SECOND
 		var total_chars := _dialogue_label.text.length()
+		var previous_visible := _dialogue_label.visible_characters
 		_dialogue_label.visible_characters = mini(total_chars, int(floor(_dialogue_visible_chars)))
+		if _dialogue_label.visible_characters > previous_visible:
+			# Soft typewriter blip; AudioManager's cooldown paces it under the
+			# character rate so it murmurs instead of machine-gunning.
+			AudioManager.play("ui_blip")
 		if _dialogue_label.visible_characters >= total_chars:
 			_finish_dialogue_reveal()
 
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	if _scroll_countdown > 0:
 		_scroll_countdown -= 1
 		_chat_scroll.scroll_vertical = _chat_scroll.get_v_scroll_bar().max_value
@@ -1611,19 +1817,12 @@ func _process(delta: float) -> void:
 		dot_target.text = ".".repeat(_dot_count)
 
 func open(npc_name: String, npc_data: Dictionary, npc_id: String = "", bubble_line: String = "") -> void:
-<<<<<<< HEAD
-=======
 	_tree_mode = false
 	_leaf_waiting = false
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	_npc_name = npc_name
 	_npc_data = npc_data
 	_npc_id   = npc_id
 	_npc_label.text        = npc_name
-<<<<<<< HEAD
-	_prepare_portraits()
-	_set_portrait_for_emotion("neutral")
-=======
 	_layout()
 	_prepare_portraits()
 	_set_portrait_for_emotion("neutral")
@@ -1633,7 +1832,6 @@ func open(npc_name: String, npc_data: Dictionary, npc_id: String = "", bubble_li
 	_send_btn.visible = true
 	if _dialogue_label != null:
 		_dialogue_label.text = ""
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	_chat_input.editable   = true
 	_chat_input.placeholder_text = "Say something..."
 	_send_btn.disabled     = false
@@ -1664,6 +1862,7 @@ func open(npc_name: String, npc_data: Dictionary, npc_id: String = "", bubble_li
 	)
 
 	GameManager.ui_blocking_input = true
+	AnnouncementCenter.set_conversation_active(true)
 	visible = true
 	_chat_input.grab_focus()
 
@@ -1678,27 +1877,45 @@ func _on_start_final(data: Dictionary) -> void:
 func _on_start_error(error: String) -> void:
 	print("[ChatBox] start-stream error: ", error)
 
-func close() -> void:
-<<<<<<< HEAD
-=======
+func close(hand_off_ceremony: bool = false) -> void:
+	# Quest signals are synchronous: interrupt_for_cutscene() can close this box
+	# from inside _tree_select(), which then reaches its ordinary close() call.
+	# Preserve the first handoff decision and make all later calls no-ops.
+	if _closing:
+		return
+	_closing = true
+	AudioManager.play("ui_close", -4.0)
 	_disconnect_quest_refresh()
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	NPCConversationManager.cancel_all()
 	_loading_label     = null
 	_stream_label      = null
 	_stream_is_waiting = false
-<<<<<<< HEAD
-=======
 	_dialogue_revealing = false
 	_pending_tree_labels.clear()
 	_pending_tree_leaf = false
 	_leaf_waiting = false
 	_restore_staged_camera()
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	GameManager.ui_blocking_input = false
+	if hand_off_ceremony:
+		# The moral-choice ceremony takes the stage next and OWNS the
+		# conversation window from here — leaving it active keeps rewards
+		# queueing instead of spilling out as corner toasts mid-ceremony.
+		pass
+	else:
+		# Rewards still queued on the goodbye beat play as a standalone ceremony
+		# right after the chat disappears (AnnouncementCenter handles it from here).
+		AnnouncementCenter.set_conversation_active(false)
 	visible = false
 	# NPCController instantiates a fresh ChatBox per interaction, so free this one.
 	queue_free()
+
+func interrupt_for_cutscene() -> bool:
+	## A quest event inside this conversation matched a planned cutscene. Tear down
+	## dialogue/camera now, but keep queued rewards held until the cutscene finishes.
+	if not visible or is_queued_for_deletion():
+		return false
+	close(true)
+	return true
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not visible:
@@ -1708,14 +1925,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-<<<<<<< HEAD
-		if not _panel.get_global_rect().has_point(event.position):
-=======
 		var inside_dialogue := _panel.get_global_rect().has_point(event.position)
 		var inside_choices := _choice_panel_bg != null \
 			and _choice_panel_bg.visible \
 			and _choice_panel_bg.get_global_rect().has_point(event.position)
 		if not inside_dialogue and not inside_choices:
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 			close()
 			get_viewport().set_input_as_handled()

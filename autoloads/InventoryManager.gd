@@ -9,6 +9,8 @@ extends Node
 signal inventory_changed
 signal item_obtained(item_id: String)
 
+const ItemPickupToastScript = preload("res://scripts/ui/ItemPickupToast.gd")
+
 var catalog: Array = []                 # item definitions in icon order
 var counts: Dictionary = {}             # item_id -> int owned
 var drop_chance: Dictionary = {"minion": 0.45, "elite": 1.0, "boss": 1.0}
@@ -43,7 +45,7 @@ var _inventory_texture_cache: Dictionary = {}
 var _detail_view_root: Control
 var _detail_view_title: Label
 var _detail_view_caption: Label
-var _detail_view_text: Label
+var _detail_view_text: RichTextLabel
 var _detail_view_image: TextureRect
 var _detail_view_open: bool = false
 var _detail_view_current_item_id: String = ""
@@ -79,6 +81,13 @@ func reset() -> void:
 	_icon_sheet = null
 	_detail_image_cache.clear()
 	_close_item_detail_view()
+	# Notifications belong to the chapter/session that produced them. A pending
+	# item toast must not keep the next chapter's quest notifications waiting.
+	_toast_queue.clear()
+	_toast_busy = false
+	if _toast_host != null:
+		for child in _toast_host.get_children():
+			child.queue_free()
 	inventory_changed.emit()
 
 
@@ -249,7 +258,18 @@ func add_item(item_id: String, amount: int = 1, silent: bool = false) -> void:
 		return
 	counts[item_id] = count_of(item_id) + amount
 	if not silent:
-		_push_toast("✚ %s ×%d" % [definition.get("name", item_id), amount])
+		# Item acquisition is the cause; quest/objective updates produced by the
+		# item_obtained signal are the consequence and must be presented afterward.
+		QuestManager.yield_notifications_to_item()
+		# In a conversation this becomes the full-screen "item get" ceremony;
+		# in the open world it stays a lightweight toast.
+		var announced: bool = AnnouncementCenter.enqueue("item", {"items": [{
+			"item_id": item_id,
+			"name": str(definition.get("name", item_id)),
+			"count": amount,
+		}]})
+		if not announced:
+			_push_item_toast(definition, amount)
 	item_obtained.emit(item_id)
 	inventory_changed.emit()
 
@@ -262,7 +282,7 @@ func remove_item(item_id: String, amount: int = 1) -> bool:
 	return true
 
 
-func roll_battle_drop(enemy_rank: String) -> String:
+func roll_battle_drop(enemy_rank: String, silent_notification: bool = false) -> String:
 	if randf() > float(drop_chance.get(enemy_rank, 0.4)):
 		return ""
 	var pool: Array[String] = []
@@ -272,7 +292,7 @@ func roll_battle_drop(enemy_rank: String) -> String:
 	if pool.is_empty():
 		return ""
 	var item_id: String = pool[randi() % pool.size()]
-	add_item(item_id)
+	add_item(item_id, 1, silent_notification)
 	return item_id
 
 
@@ -282,6 +302,7 @@ func grant_linked_items(
 		zone_id: String,
 		quest_id: String = "",
 		objective_id: String = "",
+		silent_notification: bool = false,
 	) -> Array[String]:
 	## Execute chapter-authored acquisition links. The concrete runtime instance ID
 	## may have a `__02` suffix while the rule targets its shared template ID.
@@ -317,9 +338,50 @@ func grant_linked_items(
 				continue
 			acquisition_claims[claim_key] = true
 			var item_id := str(item.get("id", ""))
-			add_item(item_id, maxi(1, int(rule.get("count", 1))))
+			add_item(
+				item_id,
+				maxi(1, int(rule.get("count", 1))),
+				silent_notification,
+			)
 			granted.append(item_id)
 	return granted
+
+
+func grant_linked_item_rewards_silent(
+		mode: String,
+		source_entity_id: String,
+		zone_id: String,
+		quest_id: String = "",
+		objective_id: String = "",
+	) -> Array[Dictionary]:
+	## BattleScene needs both authored quantities and display names before it opens
+	## the shared item-reveal ceremony. Measure inventory deltas around the existing
+	## idempotent acquisition path instead of duplicating its matching rules.
+	var counts_before: Dictionary = {}
+	for raw_item in catalog:
+		if raw_item is Dictionary:
+			var item_id := str((raw_item as Dictionary).get("id", ""))
+			if not item_id.is_empty():
+				counts_before[item_id] = count_of(item_id)
+	var granted_ids := grant_linked_items(
+		mode, source_entity_id, zone_id, quest_id, objective_id, true,
+	)
+	var rewards: Array[Dictionary] = []
+	var included: Dictionary = {}
+	for item_id in granted_ids:
+		if included.has(item_id):
+			continue
+		included[item_id] = true
+		var gained := count_of(item_id) - int(counts_before.get(item_id, 0))
+		if gained <= 0:
+			continue
+		var definition := item_def(item_id)
+		rewards.append({
+			"item_id": item_id,
+			"name": str(definition.get("name", item_id)),
+			"count": gained,
+		})
+	return rewards
 
 
 func grant_linked_item_for_objective(
@@ -555,6 +617,11 @@ func _filtered_catalog_indices() -> Array[int]:
 	var result: Array[int] = []
 	for index in range(catalog.size()):
 		var definition: Dictionary = catalog[index] as Dictionary
+		# The inventory is a view of what the player is carrying, not a catalog.
+		# Definitions with a zero count remain available to quests/drop logic, but
+		# must not reveal unobtained items in the inventory UI.
+		if count_of(str(definition.get("id", ""))) <= 0:
+			continue
 		if _item_matches_filter(definition):
 			result.append(index)
 	return result
@@ -609,6 +676,14 @@ func _owned_total() -> int:
 	return total
 
 
+func _owned_catalog_size() -> int:
+	var total := 0
+	for item in catalog:
+		if item is Dictionary and count_of(str((item as Dictionary).get("id"))) > 0:
+			total += 1
+	return total
+
+
 func _kind_text(definition: Dictionary) -> String:
 	var kind: String = str(definition.get("kind"))
 	return {
@@ -641,7 +716,7 @@ func _ensure_ui() -> void:
 
 	var vp: Vector2 = get_viewport().get_visible_rect().size
 	_toast_host = Control.new()
-	_toast_host.position = Vector2(vp.x * 0.5, 60)
+	_toast_host.position = Vector2(vp.x * 0.5, 44)
 	_ui.add_child(_toast_host)
 
 	_screen_root = Control.new()
@@ -806,7 +881,7 @@ func _ensure_ui() -> void:
 	action_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	action_button.gui_input.connect(func(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.is_pressed() and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
-			_use_selected()
+			_activate_selected()
 			get_viewport().set_input_as_handled()
 	)
 	detail_panel.add_child(action_button)
@@ -886,14 +961,25 @@ func _ensure_ui() -> void:
 	_detail_view_image.size = Vector2(340, 300)
 	detail_view_panel.add_child(_detail_view_image)
 
-	_detail_view_text = UiKit.make_label("", 13, UiKit.COLOR_TEXT)
+	# RichTextLabel clips content to its own rectangle and supplies a vertical
+	# scrollbar when the authored item text is taller than the detail panel.
+	_detail_view_text = RichTextLabel.new()
 	_detail_view_text.position = Vector2(30, 100)
 	_detail_view_text.size = Vector2(340, 300)
+	_detail_view_text.bbcode_enabled = false
 	_detail_view_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_detail_view_text.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	_detail_view_text.fit_content = false
+	_detail_view_text.scroll_active = true
+	_detail_view_text.scroll_following = false
+	_detail_view_text.add_theme_font_size_override("normal_font_size", 13)
+	_detail_view_text.add_theme_color_override("default_color", UiKit.COLOR_TEXT)
+	_detail_view_text.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	var detail_text_font := UiKit.body_font()
+	if detail_text_font != null:
+		_detail_view_text.add_theme_font_override("normal_font", detail_text_font)
 	detail_view_panel.add_child(_detail_view_text)
 
-	var detail_view_close_hint := UiKit.make_label("Esc / V để đóng", 10, Color(0.93, 0.88, 0.75, 0.72))
+	var detail_view_close_hint := UiKit.make_label("↑ / ↓ / Wheel cuộn   ·   Enter / Esc đóng", 10, Color(0.93, 0.88, 0.75, 0.72))
 	detail_view_close_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	detail_view_close_hint.position = Vector2(20, 402)
 	detail_view_close_hint.size = Vector2(360, 16)
@@ -907,11 +993,14 @@ func _toggle_screen() -> void:
 		_screen_open = false
 		_screen_root.visible = false
 		GameManager.ui_blocking_input = false
+		AudioManager.play("ui_close")
 		return
-	if GameManager.ui_blocking_input:
+	if GameManager.ui_blocking_input or WorldInteractionManager.is_scenario_locked():
 		return
 	_screen_open = true
 	GameManager.ui_blocking_input = true
+	AudioManager.play("pickup")
+	AudioManager.play("ui_open")
 	_selected = 0
 	_refresh_screen()
 	_screen_root.visible = true
@@ -925,7 +1014,7 @@ func _refresh_screen() -> void:
 	var page := _selected_page()
 	var page_start := page * INV_SLOT_VISIBLE
 	var filtered_indices := _filtered_catalog_indices()
-	_top_stats.text = "Items %d   Owned %d   Bag %d/120" % [catalog.size(), _owned_total(), _owned_total()]
+	_top_stats.text = "Items %d   Owned %d   Bag %d/120" % [_owned_catalog_size(), _owned_total(), _owned_total()]
 	_page_label.text = "%d / %d" % [page + 1, _catalog_pages()]
 	for tab_index in range(_tab_nodes.size()):
 		var tab := _tab_nodes[tab_index]
@@ -1009,7 +1098,13 @@ func _refresh_screen() -> void:
 				"quest": "Quest item cannot be discarded.",
 			}.get(kind, "")
 			if not _item_detail(definition).is_empty():
-				_action_hint.text += "   •   V: Xem chi tiết"
+				# This owned item has a rich detail view — Enter opens it (reading a
+				# LORE·READABLE item, or examining an illustrated keepsake/photo/map).
+				if kind == "lore":
+					_action_hint.text = "Enter để đọc."
+				else:
+					_action_button_label.text = "Xem"
+					_action_hint.text = "Enter để xem chi tiết."
 	else:
 		_detail_name.text = ""
 		_detail_kind.text = ""
@@ -1018,6 +1113,21 @@ func _refresh_screen() -> void:
 		_detail_icon.texture = null
 		_action_hint.text = ""
 		_action_button_label.text = ""
+
+
+## Enter is the primary action on the selected item. An item that has a detail
+## view (every LORE·READABLE item, plus any keepsake/photo/map the item-details
+## step illustrated) opens that view to READ / examine it; otherwise Enter uses
+## the item (heal now, etc.). This is the ONLY way to open a detail — the old
+## separate V shortcut was removed.
+func _activate_selected() -> void:
+	var definition := _definition_at_filtered_index(_selected)
+	if definition.is_empty() or count_of(str(definition.get("id"))) <= 0:
+		return
+	if not _item_detail(definition).is_empty():
+		_open_item_detail_view()
+	else:
+		_use_selected()
 
 
 func _use_selected() -> void:
@@ -1071,8 +1181,17 @@ func _open_item_detail_view() -> void:
 		_detail_view_image.visible = false
 		_detail_view_text.visible = true
 		_detail_view_text.text = str(detail.get("text", ""))
+		_detail_view_text.scroll_to_line(0)
 	_detail_view_open = true
 	_detail_view_root.visible = true
+	AudioManager.play("book_place")
+
+
+func _scroll_detail_text(delta: float) -> void:
+	if _detail_view_text == null or not _detail_view_text.visible:
+		return
+	var scroll_bar := _detail_view_text.get_v_scroll_bar()
+	scroll_bar.value += delta
 
 
 func _load_detail_image(item_id: String, url: String) -> void:
@@ -1087,6 +1206,8 @@ func _load_detail_image(item_id: String, url: String) -> void:
 
 
 func _close_item_detail_view() -> void:
+	if _detail_view_open:
+		AudioManager.play("ui_back")
 	_detail_view_open = false
 	_detail_view_current_item_id = ""
 	if _detail_view_root != null:
@@ -1098,7 +1219,29 @@ func _close_item_detail_view() -> void:
 
 func _push_toast(text: String) -> void:
 	_ensure_ui()
-	_toast_queue.append(text)
+	_toast_queue.append({"kind": "text", "text": text})
+
+
+func _push_item_toast(definition: Dictionary, amount: int = 1) -> void:
+	_ensure_ui()
+	_toast_queue.append({
+		"kind": "item",
+		"name": str(definition.get("name", definition.get("id", "Vật phẩm"))),
+		"count": maxi(1, amount),
+		"icon": icon_for(definition),
+	})
+	QuestManager.yield_notifications_to_item()
+
+
+func has_pending_item_notifications() -> bool:
+	if _toast_busy and _toast_host != null:
+		for child in _toast_host.get_children():
+			if child is ItemPickupToast:
+				return true
+	for entry in _toast_queue:
+		if entry is Dictionary and str((entry as Dictionary).get("kind", "")) == "item":
+			return true
+	return false
 
 
 func _process(_delta: float) -> void:
@@ -1110,7 +1253,17 @@ func _process(_delta: float) -> void:
 
 func _show_next_toast() -> void:
 	_toast_busy = true
-	var text: String = _toast_queue.pop_front()
+	var entry: Variant = _toast_queue.pop_front()
+	if entry is Dictionary and str((entry as Dictionary).get("kind", "")) == "item":
+		var toast = ItemPickupToastScript.new()
+		toast.setup(entry as Dictionary)
+		_toast_host.add_child(toast)
+		AudioManager.play("ui_chime")
+		await toast.play()
+		toast.queue_free()
+		_toast_busy = false
+		return
+	var text := str((entry as Dictionary).get("text", "")) if entry is Dictionary else str(entry)
 	var panel := UiKit.make_panel(Rect2(0, 0, 10, 20))
 	var label := UiKit.make_label(text, 8, UiKit.COLOR_TEXT)
 	label.position = Vector2(10, 4)
@@ -1135,13 +1288,26 @@ func _show_next_toast() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	# The item detail view is a modal ON TOP of the inventory screen — while
-	# open, only Esc/V close it; every other key/click is swallowed so it can
-	# never fall through to grid navigation or close the whole screen.
+	# open, its text can be scrolled and Enter/Esc closes it; every other input is
+	# swallowed so it cannot reach the grid or close the whole inventory screen.
 	if _detail_view_open:
 		if event is InputEventKey and event.is_pressed() and not event.is_echo():
-			var keycode := (event as InputEventKey).physical_keycode
-			if keycode == KEY_V or event.is_action_pressed("ui_cancel"):
+			# Enter (opened it) or Esc closes the reader.
+			if event.is_action_pressed("ui_accept") or event.is_action_pressed("ui_cancel"):
 				_close_item_detail_view()
+			elif event.is_action_pressed("ui_down"):
+				_scroll_detail_text(36.0)
+			elif event.is_action_pressed("ui_up"):
+				_scroll_detail_text(-36.0)
+			elif (event as InputEventKey).physical_keycode == KEY_PAGEDOWN:
+				_scroll_detail_text(240.0)
+			elif (event as InputEventKey).physical_keycode == KEY_PAGEUP:
+				_scroll_detail_text(-240.0)
+		elif event is InputEventMouseButton and event.is_pressed():
+			if (event as InputEventMouseButton).button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				_scroll_detail_text(36.0)
+			elif (event as InputEventMouseButton).button_index == MOUSE_BUTTON_WHEEL_UP:
+				_scroll_detail_text(-36.0)
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.is_pressed() and not event.is_echo():
@@ -1153,13 +1319,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.is_pressed() and not event.is_echo():
 		var keycode := (event as InputEventKey).physical_keycode
-		if keycode == KEY_V:
-			_open_item_detail_view()
-			get_viewport().set_input_as_handled()
-			return
 		if keycode >= KEY_1 and keycode <= KEY_5:
 			var filter_index := int(keycode - KEY_1)
 			if filter_index >= 0 and filter_index < INV_FILTER_IDS.size():
+				AudioManager.play("ui_tab")
 				_set_filter(str(INV_FILTER_IDS[filter_index]))
 				get_viewport().set_input_as_handled()
 				return
@@ -1167,21 +1330,26 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_screen()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_accept"):
-		_use_selected()
+		AudioManager.play("ui_select")
+		_activate_selected()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_right"):
 		_selected = mini(_selected + 1, _max_selectable_index())
+		AudioManager.play("ui_move")
 		_refresh_screen()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_left"):
 		_selected = maxi(_selected - 1, 0)
+		AudioManager.play("ui_move")
 		_refresh_screen()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_down"):
 		_selected = mini(_selected + INV_SLOT_COLUMNS, _max_selectable_index())
+		AudioManager.play("ui_move")
 		_refresh_screen()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_up"):
 		_selected = maxi(_selected - INV_SLOT_COLUMNS, 0)
+		AudioManager.play("ui_move")
 		_refresh_screen()
 		get_viewport().set_input_as_handled()

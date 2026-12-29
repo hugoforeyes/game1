@@ -11,6 +11,7 @@ const ARRIVE_DISTANCE := 4.0
 const STUCK_DISTANCE_EPSILON := 1.5
 const STUCK_TIME_LIMIT := 0.8
 const MAX_PATH_SEARCH_NODES := 240
+const RETURN_HOME_FALLBACK_SPEED := 36.0
 
 enum State {
 	IDLE,
@@ -18,6 +19,7 @@ enum State {
 	CHOOSING_TARGET,
 	MOVING,
 	BLOCKED,
+	LIVE_ACTION,
 }
 
 @onready var anim_sprite: AnimatedSprite2D = $AnimatedSprite2D
@@ -56,13 +58,12 @@ var _interaction_items: Array[String] = []
 var _bubble_showing: bool = false
 var _bubble_full_timer: float = 0.0
 var _bubble_cycle_expired: bool = false
+var _scripted_speech_locks: Dictionary = {}
 var _interaction_enabled: bool = false
 var _interaction_radius: float = 1.5
 var _in_interaction_range: bool = false
 var _loading_popup: Node = null
 var _awaited_npc_id: String = ""
-<<<<<<< HEAD
-=======
 var _quest_marker: Label = null
 var _default_collision_layer: int = 1
 var _default_collision_mask: int = 1
@@ -70,7 +71,14 @@ var _default_modulate: Color = Color.WHITE
 var _default_sprite_modulate: Color = Color.WHITE
 var _default_sprite_rotation_degrees: float = 0.0
 var _default_shadow_visible: bool = true
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
+var _return_home_active: bool = false
+var _return_home_tile := Vector2i.ZERO
+var _return_home_position := Vector2.ZERO
+var _cutscene_control_active: bool = false
+# Real-time ambient live action (LiveActionDirector): the show overrides normal
+# wander while gameplay continues — never a cutscene, never ui_blocking.
+var _live_action_active: bool = false
+var _live_action_speed: float = 0.0
 
 func setup(data: Dictionary, world_context: Dictionary) -> void:
 	npc_data = data
@@ -161,6 +169,7 @@ func _capture_actor_defaults() -> void:
 
 func _apply_normal_actor_state() -> void:
 	visible = true
+	rotation_degrees = 0.0
 	set_physics_process(true)
 	velocity = Vector2.ZERO
 	modulate = _default_modulate
@@ -168,14 +177,31 @@ func _apply_normal_actor_state() -> void:
 	anim_sprite.rotation_degrees = _default_sprite_rotation_degrees
 	anim_sprite.modulate = _default_sprite_modulate
 	shadow.visible = _default_shadow_visible
-	_set_actor_collision_enabled(true)
 	_setup_interaction()
 	if _bubble != null:
 		_bubble.visible = true
 	update_quest_marker()
+	if _return_home_active:
+		# A narrative refresh must not replace an in-flight gameplay return with
+		# ambient wandering. Return-home uses normal physics and collision.
+		_set_actor_collision_enabled(true)
+		set_physics_process(true)
+		_resume_return_home()
+		return
+	if _live_action_active:
+		# Same rule for a running ambient live action: the director owns movement
+		# until the show resolves; a narrative refresh must not restart wandering.
+		_set_actor_collision_enabled(true)
+		set_physics_process(true)
+		state = State.LIVE_ACTION
+		return
+	_set_actor_collision_enabled(true)
 	_start_behavior()
 
 func _apply_hidden_actor_state() -> void:
+	_cancel_return_home()
+	_live_action_active = false
+	rotation_degrees = 0.0
 	visible = false
 	velocity = Vector2.ZERO
 	set_physics_process(false)
@@ -183,6 +209,9 @@ func _apply_hidden_actor_state() -> void:
 	_set_actor_collision_enabled(false)
 
 func _apply_corpse_actor_state() -> void:
+	_cancel_return_home()
+	_live_action_active = false
+	rotation_degrees = 0.0
 	visible = true
 	velocity = Vector2.ZERO
 	state = State.IDLE
@@ -198,6 +227,9 @@ func _apply_corpse_actor_state() -> void:
 	shadow.visible = false
 
 func _apply_inactive_actor_state() -> void:
+	_cancel_return_home()
+	_live_action_active = false
+	rotation_degrees = 0.0
 	visible = true
 	velocity = Vector2.ZERO
 	state = State.IDLE
@@ -256,6 +288,10 @@ func _physics_process(delta: float) -> void:
 		# Frozen during chats, battles, and cutscenes; cutscenes may drive
 		# position and animation directly while this gate holds.
 		velocity = Vector2.ZERO
+		if not _cutscene_control_active:
+			# Chat/menu/battle owns no character animation, so stop the current walk.
+			# During a cutscene, CutscenePlayer is the sole animation authority.
+			_update_animation()
 		_update_shadow()
 		_suppress_bubble(true)
 		return
@@ -264,11 +300,16 @@ func _physics_process(delta: float) -> void:
 			wait_timer -= delta
 			velocity = Vector2.ZERO
 			if wait_timer <= 0.0:
-				state = State.CHOOSING_TARGET
+				if _return_home_active:
+					_resume_return_home()
+				else:
+					state = State.CHOOSING_TARGET
 		State.CHOOSING_TARGET:
 			_choose_next_target()
 		State.MOVING:
 			_move_to_target()
+		State.LIVE_ACTION:
+			_live_action_step()
 		_:
 			velocity = Vector2.ZERO
 
@@ -276,6 +317,199 @@ func _physics_process(delta: float) -> void:
 	_update_shadow()
 	_update_interaction()
 	_update_bubble_alpha(delta)
+
+
+# ── real-time ambient live action (LiveActionDirector) ─────────────────────────
+# The director overrides normal wander while the player keeps playing: the NPC
+# keeps its body, collision, animation, bubble and interaction — only WHERE it
+# moves is scripted. Waypoints come from the director; this node only walks them
+# with its ordinary A* pathing so it can never phase through walls.
+
+
+func begin_live_action(tiles_per_sec: float) -> void:
+	if not can_return_home():
+		return
+	_cancel_return_home()
+	_live_action_active = true
+	_live_action_speed = maxf(tiles_per_sec, 0.5) * float(GameManager.TILE_SIZE)
+	current_tile = _pixel_to_tile(global_position)
+	velocity = Vector2.ZERO
+	active_path.clear()
+	state = State.LIVE_ACTION
+
+
+func live_action_move_to(tile: Vector2i) -> bool:
+	## Directed waypoint. Returns false when the tile is unreachable so the
+	## director can pick another one.
+	if not _live_action_active:
+		return false
+	current_tile = _pixel_to_tile(global_position)
+	if tile == current_tile:
+		return false
+	var path := _find_path(current_tile, tile)
+	if path.is_empty():
+		return false
+	active_path = path
+	active_path_index = 0
+	desired_tile = tile
+	_set_next_path_target()
+	previous_position = global_position
+	stuck_timer = 0.0
+	state = State.LIVE_ACTION
+	return true
+
+
+func live_action_hold() -> void:
+	if not _live_action_active:
+		return
+	active_path.clear()
+	velocity = Vector2.ZERO
+
+
+func live_action_face_toward(world_position: Vector2) -> void:
+	## Point the paused walk sprite at a spot (a standoff holder faces the
+	## aggressors). _update_animation keeps idle frames on last_facing.
+	var direction: Vector2 = world_position - global_position
+	if direction.length() < 1.0:
+		return
+	if absf(direction.x) >= absf(direction.y):
+		last_facing = "right" if direction.x > 0.0 else "left"
+	else:
+		last_facing = "down" if direction.y > 0.0 else "up"
+
+
+func live_action_idle() -> bool:
+	## True when the NPC finished (or lost) its current waypoint and awaits the next.
+	return _live_action_active and (active_path.is_empty() or active_path_index >= active_path.size())
+
+
+func is_in_live_action() -> bool:
+	return _live_action_active
+
+
+func is_live_action_engaged() -> bool:
+	## False when something else (interaction freeze, a cutscene release) stole the
+	## state machine — the director re-asserts on its next tick.
+	return _live_action_active and state == State.LIVE_ACTION
+
+
+func is_player_engaged() -> bool:
+	return _in_interaction_range
+
+
+func end_live_action() -> void:
+	if not _live_action_active:
+		return
+	_live_action_active = false
+	_live_action_speed = 0.0
+	active_path.clear()
+	velocity = Vector2.ZERO
+	if state == State.LIVE_ACTION:
+		state = State.IDLE
+
+
+func _live_action_step() -> void:
+	if active_path.is_empty() or active_path_index >= active_path.size():
+		velocity = Vector2.ZERO
+		return
+	var distance: float = global_position.distance_to(target_position)
+	# Arrive threshold must cover one full step, or a scaled clock (time_scale)
+	# makes the body overshoot back and forth across the point forever.
+	if distance <= maxf(ARRIVE_DISTANCE, _live_action_speed * get_physics_process_delta_time()):
+		global_position = target_position
+		current_tile = target_tile
+		active_path_index += 1
+		if active_path_index >= active_path.size():
+			velocity = Vector2.ZERO
+			active_path.clear()
+			return
+		_set_next_path_target()
+		return
+	velocity = global_position.direction_to(target_position) * _live_action_speed
+	move_and_slide()
+	_update_stuck_timer()
+	if get_slide_collision_count() > 0 or stuck_timer >= STUCK_TIME_LIMIT:
+		# Blocked mid-run (a body crossed the route): drop the waypoint and let the
+		# director issue a fresh one instead of waiting out a BLOCKED timer.
+		active_path.clear()
+		velocity = Vector2.ZERO
+
+
+func return_home_to(world_position: Vector2) -> void:
+	## Gameplay-owned post-cutscene return. The NPC keeps its ordinary physics,
+	## collision, animation and interaction while navigating back to this point.
+	_cutscene_control_active = false
+	_live_action_active = false
+	if not can_return_home():
+		return
+	_return_home_active = true
+	_return_home_position = world_position
+	_return_home_tile = _pixel_to_tile(world_position)
+	current_tile = _pixel_to_tile(global_position)
+	_set_actor_collision_enabled(true)
+	set_physics_process(true)
+	_resume_return_home()
+
+
+func is_returning_home() -> bool:
+	return _return_home_active
+
+
+func get_return_home_destination() -> Vector2:
+	return _return_home_position if _return_home_active else global_position
+
+
+func suspend_return_home_for_cutscene() -> void:
+	# CutscenePlayer records the destination first, then suspends gameplay motion.
+	# Its next release will issue a fresh return command to the same destination.
+	_cutscene_control_active = true
+	_cancel_return_home()
+
+
+func can_return_home() -> bool:
+	if not visible:
+		return false
+	var state_name := _actor_state_token(actor_state.get("state", ""))
+	var presentation := _actor_state_token(actor_state.get("presentation", ""))
+	return state_name not in ["dead", "hidden", "despawned", "removed", "inactive", "disabled"] \
+		and presentation not in ["corpse", "hidden", "despawn", "removed", "inactive", "none"]
+
+
+func _resume_return_home() -> void:
+	if not _return_home_active or not can_return_home():
+		_cancel_return_home()
+		return
+	current_tile = _pixel_to_tile(global_position)
+	if current_tile == _return_home_tile:
+		active_path = [_return_home_tile]
+	else:
+		active_path = _find_path(current_tile, _return_home_tile)
+	active_path_index = 0
+	desired_tile = _return_home_tile
+	if active_path.is_empty():
+		velocity = Vector2.ZERO
+		state = State.BLOCKED
+		wait_timer = 0.35
+		return
+	_set_next_path_target()
+	previous_position = global_position
+	stuck_timer = 0.0
+	state = State.MOVING
+
+
+func _finish_return_home() -> void:
+	global_position = _return_home_position
+	current_tile = _return_home_tile
+	velocity = Vector2.ZERO
+	_return_home_active = false
+	active_path.clear()
+	_start_behavior()
+
+
+func _cancel_return_home() -> void:
+	_return_home_active = false
+	active_path.clear()
+	velocity = Vector2.ZERO
 
 func _setup_interaction() -> void:
 	var inter: Dictionary = interaction
@@ -297,18 +531,6 @@ func _setup_interaction() -> void:
 			items.append("Talk to %s" % npc_name if opt_str == "Talk" else opt_str)
 	if items.is_empty():
 		items = ["Talk to %s" % npc_name]
-<<<<<<< HEAD
-	_prompt.setup_menu("", items)
-	_prompt.track(_player, Vector2(0.0, 0.0))
-	_prompt.item_confirmed.connect(_on_interaction_item_confirmed)
-
-func _on_interaction_item_confirmed(item: String, _index: int) -> void:
-	if item.begins_with("Talk"):
-		_prompt.hide_prompt()
-		if _bubble != null:
-			_bubble.target_alpha = 0.0
-			_bubble_showing = false
-=======
 	_interaction_items = items
 
 func _has_conversation_tree() -> bool:
@@ -324,15 +546,11 @@ func _on_interaction_item_confirmed(item: String, _index: int) -> void:
 			_bubble_showing = false
 			_bubble_full_timer = 0.0
 			_bubble_cycle_expired = false
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 		var bubble_line := ""
 		if not _bubble_lines.is_empty():
 			bubble_line = str(_bubble_lines.pick_random())
 		var chatbox: Node = ChatBoxScene.instantiate()
 		get_tree().root.add_child(chatbox)
-<<<<<<< HEAD
-		chatbox.open(str(npc_data.get("name", "")), npc_data, str(npc_data.get("id", "")), bubble_line)
-=======
 		if chatbox.has_method("stage_camera_for_conversation"):
 			chatbox.stage_camera_for_conversation(_player, self)
 		# Story-first select flow: assemble the active tree from the two dialogue
@@ -347,7 +565,6 @@ func _on_interaction_item_confirmed(item: String, _index: int) -> void:
 		else:
 			chatbox.open(str(npc_data.get("name", "")), npc_data, str(npc_data.get("id", "")), bubble_line)
 			QuestManager.notify_npc_talked(str(npc_data.get("id", "")))
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 func _update_interaction() -> void:
 	if not _interaction_enabled or _player == null or not is_instance_valid(_player):
@@ -373,7 +590,14 @@ func _update_interaction() -> void:
 		velocity  = Vector2.ZERO
 	elif not is_active and _in_interaction_range:
 		_in_interaction_range = false
-		state = State.CHOOSING_TARGET
+		if _return_home_active:
+			_resume_return_home()
+		elif _live_action_active:
+			# The interaction freeze paused the show; hand the state machine back to
+			# the director (it re-issues the next waypoint on its own tick).
+			state = State.LIVE_ACTION
+		else:
+			state = State.CHOOSING_TARGET
 	if _in_interaction_range:
 		_face_player()
 
@@ -401,6 +625,9 @@ func _face_player() -> void:
 
 func _update_bubble_alpha(delta: float) -> void:
 	if _bubble == null:
+		return
+	if not _scripted_speech_locks.is_empty():
+		_suppress_bubble(false)
 		return
 	if _player == null or not is_instance_valid(_player):
 		_reset_bubble_cycle()
@@ -446,6 +673,23 @@ func _suppress_bubble(expire_current_cycle: bool = false) -> void:
 		_bubble_cycle_expired = true
 
 
+func set_scripted_speech_locked(owner_key: String, locked: bool) -> void:
+	## A vignette uses its own timed overhead bubble. Suppress this NPC's ambient
+	## proximity chatter for that authored line so two bubbles never occupy the
+	## same pixels; restore a fresh ambient cycle once the vignette releases it.
+	if owner_key.is_empty():
+		return
+	if locked:
+		_scripted_speech_locks[owner_key] = true
+		_suppress_bubble(false)
+		if _bubble != null:
+			_bubble.modulate.a = 0.0
+	else:
+		_scripted_speech_locks.erase(owner_key)
+		if _scripted_speech_locks.is_empty():
+			_reset_bubble_cycle()
+
+
 func _reset_bubble_cycle() -> void:
 	if _bubble == null:
 		return
@@ -486,11 +730,6 @@ func _setup_shadow() -> void:
 
 func _setup_sprite_frames() -> void:
 	var sprite_sheet_file: String = str(npc_data.get("sprite_sheet_file", ""))
-<<<<<<< HEAD
-	var asset_path: String = GameManager.get_scene_asset_path(sprite_sheet_file)
-	print("[NPC] %s sprite_sheet_file='%s' asset_path='%s'" % [npc_data.get("id","?"), sprite_sheet_file, asset_path])
-	var texture: Texture2D = GameManager.load_texture(asset_path)
-=======
 	if sprite_sheet_file == "<null>":
 		sprite_sheet_file = ""
 	var texture: Texture2D = null
@@ -500,7 +739,6 @@ func _setup_sprite_frames() -> void:
 		print("[NPC] %s texture missing, using fallback sheet" % npc_data.get("id","?"))
 		texture = GameManager.load_texture(GameManager.DEFAULT_PLAYER_SPRITE_PATH)
 		modulate = Color(0.78, 0.86, 1.0)
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	if texture == null:
 		print("[NPC] %s texture load FAILED" % npc_data.get("id","?"))
 		return
@@ -644,21 +882,33 @@ func _move_to_target() -> void:
 		active_path_index += 1
 		if active_path_index >= active_path.size():
 			velocity = Vector2.ZERO
-			_wait_random()
+			if _return_home_active:
+				_finish_return_home()
+			else:
+				_wait_random()
 			return
 		_set_next_path_target()
 		return
 
 	var direction: Vector2 = global_position.direction_to(target_position)
-	velocity = direction * speed
+	var movement_speed := _return_home_speed() if _return_home_active else speed
+	velocity = direction * movement_speed
 	move_and_slide()
 	_update_stuck_timer()
 	if get_slide_collision_count() > 0 or stuck_timer >= STUCK_TIME_LIMIT:
 		_handle_stuck()
 
+func _return_home_speed() -> float:
+	# Authored fixed NPCs legitimately use speed=0 for ambient behavior. Returning
+	# from a cutscene is a one-off navigation task and must still make progress;
+	# preserve the authored value and use this fallback only during that task.
+	return speed if speed > 0.0 else RETURN_HOME_FALLBACK_SPEED
+
 func _set_next_path_target() -> void:
 	target_tile = active_path[active_path_index]
-	target_position = _tile_to_pixel_center(target_tile)
+	target_position = _return_home_position \
+			if _return_home_active and target_tile == _return_home_tile \
+			else _tile_to_pixel_center(target_tile)
 
 func _update_stuck_timer() -> void:
 	if global_position.distance_to(previous_position) < STUCK_DISTANCE_EPSILON:
@@ -668,6 +918,13 @@ func _update_stuck_timer() -> void:
 		previous_position = global_position
 
 func _handle_stuck() -> void:
+	if _return_home_active:
+		# Dynamic bodies may temporarily occupy the route. Keep normal collision,
+		# wait briefly, then repath to the same home destination.
+		velocity = Vector2.ZERO
+		state = State.BLOCKED
+		wait_timer = 0.35
+		return
 	if str(movement.get("collision_behavior", "pause_then_repath")) != "pause_then_repath":
 		state = State.BLOCKED
 		wait_timer = 0.4
@@ -943,6 +1200,12 @@ func _read_tile_position(data: Dictionary) -> Vector2i:
 
 func _tile_to_pixel_center(tile: Vector2i) -> Vector2:
 	return Vector2(tile) * GameManager.TILE_SIZE + Vector2.ONE * (GameManager.TILE_SIZE * 0.5)
+
+func _pixel_to_tile(world_position: Vector2) -> Vector2i:
+	return Vector2i(
+		floori(world_position.x / float(GameManager.TILE_SIZE)),
+		floori(world_position.y / float(GameManager.TILE_SIZE)),
+	)
 
 func _tile_key(tile: Vector2i) -> String:
 	return "%s:%s" % [tile.x, tile.y]

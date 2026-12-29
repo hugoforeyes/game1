@@ -6,10 +6,11 @@ extends Node
 ## cutscene), then its zones are played through explicit scene exits/transitions.
 
 signal loading_status(message: String)
-## Emitted when a background prefetch_current_zone() finishes (success or fail).
+## Emitted whenever a zone package cache request finishes successfully.
 signal zone_download_finished()
 
 const CACHE_DIR := "user://downloads/zones"
+const INTRO_IMAGE_CACHE_DIR := "user://downloads/intro"
 const SLIDES_SCENE_PATH := "res://scenes/ui/ChapterIntroSlides.tscn"
 const GAME_END_SCENE_PATH := "res://scenes/ui/GameEndScene.tscn"
 const START_SCENE_PATH := "res://scenes/ui/StartScene.tscn"
@@ -35,6 +36,10 @@ var _suppress_cutscene: bool = false
 # maps zone_key -> true while that zone's download is in flight (dedup guard).
 var _prefetching_zones: Dictionary = {}
 var _prefetch_all_running: bool = false
+var _prefetch_requested_chapter_index: int = -1
+# The imported zone waiting behind a mandatory chapter intro. Matching this key
+# lets the slides hand off without any network or world-building work.
+var _prepared_zone_key: String = ""
 
 
 func _ready() -> void:
@@ -78,12 +83,24 @@ func _process(_delta: float) -> void:
 	if _pending_celebration.is_empty():
 		set_process(false)
 		return
-	if GameManager.ui_blocking_input:
+	if _higher_priority_narrative_playback_pending():
 		return
 	var pending: Dictionary = _pending_celebration
 	_pending_celebration = {}
 	set_process(false)
 	_show_chapter_celebration(int(pending["chapter"]), str(pending["title"]))
+
+
+func _higher_priority_narrative_playback_pending() -> bool:
+	# Chapter completion is the final ceremony. Shared ui_blocking_input covers
+	# battles, dialogue and choices; the explicit checks below also cover gaps
+	# between queued cutscenes, their letterbox teardown, and queued rewards.
+	if GameManager.ui_blocking_input:
+		return true
+	if AnnouncementCenter.conversation_active or AnnouncementCenter.playing \
+			or AnnouncementCenter.has_pending():
+		return true
+	return CutsceneDirector.has_pending_playback()
 
 
 func _show_chapter_celebration(chapter_number: int, chapter_title: String) -> void:
@@ -193,8 +210,15 @@ func progress_label() -> String:
 # ── flow control ──────────────────────────────────────────────────────────────
 
 func start_new_game() -> Error:
+	return await start_game_with_run("")
+
+## Start a brand-new game on one SPECIFIC world (run) — the world-gacha's entry
+## point after the soul chooses a door. Empty run_id falls back to the latest
+## playable run (the pre-gacha behavior, kept for tools and stale-save paths).
+func start_game_with_run(run_id: String) -> Error:
 	loading_status.emit("Connecting to story server...")
-	var response: Dictionary = await _http_get_json("/api/godot/runs/latest")
+	var flow_path: String = "/api/godot/runs/latest" if run_id.is_empty() else "/api/godot/runs/%s/flow" % run_id
+	var response: Dictionary = await _http_get_json(flow_path)
 	if not bool(response.get("ok", false)) or (response.get("chapters", []) as Array).is_empty():
 		print("[ChapterFlow] no playable run: %s" % str(response))
 		return ERR_CANT_CONNECT
@@ -213,6 +237,7 @@ func start_new_game() -> Error:
 	NarrativeState.reset()
 	CutsceneDirector.reset()
 	MinimapManager.reset()
+	AnnouncementCenter.reset()
 	print("[ChapterFlow] flow loaded run=%s chapters=%d" % [str(flow.get("run_id", "")), chapters().size()])
 	return await begin_current_chapter()
 
@@ -240,37 +265,134 @@ func begin_current_chapter() -> Error:
 	pending_intro = {}
 	pending_cutscene_actions = []
 	pending_play_opening = false
+	_prepared_zone_key = ""
+	# Planned-cutscene ids repeat across chapters (every chapter's opening is
+	# `cs_opening_main`, ending `cs_ending_main`, etc.). The played set is per-run,
+	# so without clearing it here a later chapter's opening/ending would be treated
+	# as "already played" and silently skipped. begin_current_chapter only fires at
+	# a chapter boundary (world-map travel or forward advance), never zone-to-zone,
+	# so this never suppresses a cutscene within a chapter.
+	CutsceneDirector.reset()
 	await _load_chapter_content(chapter)
+
+	# The loading screen carries the chapter's MUSIC download too, so both the
+	# intro slides and the first zone start with sound already warmed.
+	if not MusicManager.is_ready(scene_music_context()):
+		loading_status.emit(SettingsManager.text("gacha.loading_music"))
+		await MusicManager.prefetch(scene_music_context())
 
 	loading_status.emit("Fetching chapter intro...")
 	var run_id: String = str(flow.get("run_id", ""))
 	var intro_response: Dictionary = await _http_get_json(
 		"/api/godot/runs/%s/chapters/%d/intro" % [run_id, int(chapter.get("chapter", 0))]
 	)
-	if bool(intro_response.get("ok", false)):
-		pending_intro = intro_response.get("chapter_intro", {}) as Dictionary
+	if not bool(intro_response.get("ok", false)):
+		print("[ChapterFlow] required chapter intro request failed: %s" % str(intro_response))
+		return ERR_CANT_CONNECT
+	pending_intro = intro_response.get("chapter_intro", {}) as Dictionary
+	var intro_prepare_error := await _prepare_intro_slides()
+	if intro_prepare_error != OK:
+		return intro_prepare_error
+	var cutscene_payload: Variant = pending_intro.get("cutscene", {})
+	var cutscene_action_count := 0
+	if cutscene_payload is Dictionary:
+		cutscene_action_count = ((cutscene_payload as Dictionary).get("actions", []) as Array).size()
 	print("[ChapterFlow] chapter %s intro mode='%s' slides=%d cutscene_actions=%d" % [
 		str(chapter.get("chapter", "?")),
 		str(pending_intro.get("recommended_mode", "none")),
 		(pending_intro.get("slides", []) as Array).size(),
-		((pending_intro.get("cutscene", {}) as Dictionary).get("actions", []) as Array).size(),
+		cutscene_action_count,
 	])
 
-	var mode: String = str(pending_intro.get("recommended_mode", ""))
-	var slides: Array = pending_intro.get("slides", []) as Array
-	if not slides.is_empty() and mode in ["slides", "both"]:
-		get_tree().change_scene_to_file(SLIDES_SCENE_PATH)
-		return OK
-	return await enter_current_zone()
+	var zone_prepare_error := await prepare_current_zone()
+	if zone_prepare_error != OK:
+		return zone_prepare_error
+	# Start the cached chapter track as the mandatory intro opens. MusicManager is
+	# an autoload, so the same playback continues seamlessly into the world.
+	await MusicManager.load_and_play(GameManager.get_scene_context())
+	# The slideshow is a required chapter beat. recommended_mode only controls
+	# the optional in-world cutscene fallback after these slides.
+	get_tree().change_scene_to_file(SLIDES_SCENE_PATH)
+	return OK
+
+
+## Download and validate every slide image during the loading phase. The scene
+## receives stable local paths instead of transient ImageTexture objects, so a
+## scene change cannot drop the artwork and the slideshow performs no network IO.
+func _prepare_intro_slides() -> Error:
+	var source_slides: Array = pending_intro.get("slides", []) as Array
+	var prepared_slides: Array = []
+	for slide_index in range(source_slides.size()):
+		var raw_slide: Variant = source_slides[slide_index]
+		if not (raw_slide is Dictionary):
+			continue
+		var slide := (raw_slide as Dictionary).duplicate(true)
+		var image_url := str(slide.get("image_url", ""))
+		if image_url.is_empty():
+			print("[ChapterFlow] required intro slide %d has no image URL" % [slide_index + 1])
+			return ERR_FILE_NOT_FOUND
+		var local_path := await _ensure_intro_image_cached(image_url)
+		if local_path.is_empty():
+			print("[ChapterFlow] intro slide image preparation failed url=%s" % image_url)
+			return ERR_CANT_CONNECT
+		slide["_runtime_image_path"] = local_path
+		prepared_slides.append(slide)
+	if prepared_slides.is_empty():
+		print("[ChapterFlow] required chapter intro contains no valid slides")
+		return ERR_FILE_CORRUPT
+	pending_intro["slides"] = prepared_slides
+	return OK
+
+
+func _ensure_intro_image_cached(image_url: String) -> String:
+	var cache_name := "%s.png" % image_url.sha256_text()
+	var cache_path := INTRO_IMAGE_CACHE_DIR.path_join(cache_name)
+	if FileAccess.file_exists(cache_path):
+		if _is_valid_intro_image(cache_path):
+			return cache_path
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(cache_path))
+	var download_error := await _download_file(api_url(image_url), cache_path)
+	if download_error != OK:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(cache_path))
+		return ""
+	if not _is_valid_intro_image(cache_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(cache_path))
+		return ""
+	return cache_path
+
+
+func _is_valid_intro_image(path: String) -> bool:
+	var image := Image.new()
+	return image.load(path) == OK and image.get_width() > 0 and image.get_height() > 0
 
 
 ## Load a chapter's content catalogs (quests, item catalog + icons, companion roster
 ## + sprites). Shared by begin_current_chapter and continue_saved_game.
 func _load_chapter_content(chapter: Dictionary) -> void:
+	PartyManager.begin_chapter_party_load()
 	QuestManager.load_chapter_quests(chapter.get("quests", []) as Array)
 	# Revisiting a chapter (world map travel) restores its own quest progress instead of
 	# starting fresh — no-op on a chapter's first-ever visit (nothing snapshotted yet).
 	QuestManager.restore_chapter_snapshot(int(chapter.get("chapter", 0)))
+
+	# Moral-choice card art (optional) — the zone-level scene_choice_illustrations
+	# step paints one anime panel per option; prefetch so the ceremony opens with
+	# its cards already dressed. MoralChoiceView still lazy-downloads as a backstop.
+	for raw_quest in chapter.get("quests", []) as Array:
+		if not (raw_quest is Dictionary):
+			continue
+		for raw_objective in (raw_quest as Dictionary).get("objectives", []) as Array:
+			if not (raw_objective is Dictionary) or str((raw_objective as Dictionary).get("kind", "")) != "choice":
+				continue
+			for raw_option in (raw_objective as Dictionary).get("options", []) as Array:
+				if not (raw_option is Dictionary):
+					continue
+				var illustration_url := str((raw_option as Dictionary).get("illustration_url", ""))
+				if illustration_url.is_empty():
+					continue
+				var illustration: Texture2D = await download_image_texture(illustration_url)
+				if illustration != null:
+					QuestManager.set_choice_illustration(str((raw_option as Dictionary).get("id", "")), illustration)
 
 	var items_payload: Dictionary = chapter.get("items", {}) as Dictionary
 	if not (items_payload.get("items", []) as Array).is_empty():
@@ -281,8 +403,8 @@ func _load_chapter_content(chapter: Dictionary) -> void:
 			icon_texture = await download_image_texture(icon_url)
 		InventoryManager.load_chapter_catalog(items_payload, icon_texture)
 
-	# Companion / party roster — load events then fetch each companion's walk sheet so
-	# they can follow the player in any zone.
+	# Party roster — load events/objective-driven escorts, then fetch walk sheets
+	# and portraits so both companion and protected-escort followers survive zones.
 	var party_payload: Dictionary = chapter.get("party", {}) as Dictionary
 	PartyManager.load_chapter_party(party_payload)
 	for raw_companion in party_payload.get("companions", []) as Array:
@@ -297,6 +419,19 @@ func _load_chapter_content(chapter: Dictionary) -> void:
 		if not portrait_url.is_empty():
 			var portrait_texture: Texture2D = await download_image_texture(portrait_url)
 			PartyManager.set_companion_portrait(str(companion.get("npc_id", "")), portrait_texture)
+	for raw_escort in party_payload.get("escorts", []) as Array:
+		if not (raw_escort is Dictionary):
+			continue
+		var escort := raw_escort as Dictionary
+		var npc_id := str(escort.get("npc_id", ""))
+		var sprite_url := str(escort.get("sprite_url", ""))
+		if not sprite_url.is_empty():
+			var sprite_texture: Texture2D = await download_image_texture(sprite_url)
+			PartyManager.set_escort_texture(npc_id, sprite_texture)
+		var portrait_url := str(escort.get("portrait_url", ""))
+		if not portrait_url.is_empty():
+			var portrait_texture: Texture2D = await download_image_texture(portrait_url)
+			PartyManager.set_escort_portrait(npc_id, portrait_texture)
 
 	# Chapter map illustration (optional) — painted region art for the minimap
 	# background. Re-fetched per chapter; null when the BE step hasn't produced
@@ -338,21 +473,33 @@ func serialize_position() -> Dictionary:
 ## made in, restore the chapter/zone position + all progression and drop the player
 ## straight back into the saved zone (no intro). Falls back to a new game if there is
 ## no save or the saved world is no longer the latest one.
+## Resume a saved run. Returns OK on success (scene already changed to the saved
+## zone). On failure it returns an Error WITHOUT starting a new game, so the
+## caller (the Continue button) can surface a message and keep the menu — a
+## stale save must never silently drop the player into a brand-new random world.
 func continue_saved_game() -> Error:
 	var snapshot: Dictionary = SaveManager.peek()
 	var saved_flow: Dictionary = snapshot.get("flow", {}) as Dictionary
 	if snapshot.is_empty() or saved_flow.is_empty():
-		return await start_new_game()
+		return ERR_DOES_NOT_EXIST
 
 	loading_status.emit("Connecting to story server...")
-	var response: Dictionary = await _http_get_json("/api/godot/runs/latest")
+	# Resume the SAVED world directly (worlds are chosen per-run via the gacha,
+	# so "latest" is no longer the save's world in general).
+	var saved_run_id: String = str(saved_flow.get("run_id", ""))
+	var flow_path: String = (
+		"/api/godot/runs/%s/flow" % saved_run_id if not saved_run_id.is_empty()
+		else "/api/godot/runs/latest"
+	)
+	var response: Dictionary = await _http_get_json(flow_path)
 	if not bool(response.get("ok", false)) or (response.get("chapters", []) as Array).is_empty():
-		return ERR_CANT_CONNECT
+		# The saved world no longer exists server-side — the save is stale.
+		print("[ChapterFlow] saved run not playable anymore")
+		return ERR_UNAVAILABLE
 	flow = response
-	if str(saved_flow.get("run_id", "")) != str(flow.get("run_id", "")):
-		# The latest world is a different run than the one saved — the save is stale.
-		print("[ChapterFlow] saved run no longer latest; starting a new game")
-		return await start_new_game()
+	if saved_run_id != str(flow.get("run_id", "")):
+		print("[ChapterFlow] saved run mismatch")
+		return ERR_UNAVAILABLE
 
 	active = true
 	GameManager.reset_runtime_imports(true)
@@ -365,11 +512,12 @@ func continue_saved_game() -> Error:
 	NarrativeState.reset()
 	CutsceneDirector.reset()
 	MinimapManager.reset()
+	AnnouncementCenter.reset()
 
 	chapter_index = clampi(int(saved_flow.get("chapter_index", 0)), 0, maxi(chapters().size() - 1, 0))
 	var chapter: Dictionary = current_chapter()
 	if chapter.is_empty():
-		return await start_new_game()
+		return ERR_UNAVAILABLE
 	pending_intro = {}
 	pending_cutscene_actions = []
 	pending_play_opening = false
@@ -385,13 +533,17 @@ func continue_saved_game() -> Error:
 	])
 	return await enter_current_zone()
 
-func enter_current_zone() -> Error:
+## Download and import the current zone without changing scenes. Chapter starts
+## call this before the mandatory slides so the intro contains no hidden loading.
+func prepare_current_zone() -> Error:
 	var zone: Dictionary = current_zone()
 	if zone.is_empty():
 		return _finish_game()
 
 	var package_url: String = api_url(str(zone.get("package_url", "")))
 	var zone_key: String = _current_zone_key()
+	if _prepared_zone_key == zone_key:
+		return OK
 	var cache_path: String = _zone_cache_path(zone_key)
 
 	if FileAccess.file_exists(cache_path):
@@ -410,10 +562,6 @@ func enter_current_zone() -> Error:
 		print("[ChapterFlow] zone import failed err=%d" % import_error)
 		return import_error
 
-	# Once in the world, keep filling the cache with the chapter's other zones so
-	# walking through an exit is instant when the target is already downloaded.
-	prefetch_remaining_zones()
-
 	# Legacy in-scene intro cutscene plays in the chapter's first zone only, and
 	# never when the player merely walked back into a zone through an exit.
 	pending_cutscene_actions = []
@@ -421,29 +569,52 @@ func enter_current_zone() -> Error:
 	# beat. This only gates legacy opening_cutscene/chapter-intro fallback.
 	pending_play_opening = (zone_index == 0 and not _suppress_cutscene)
 	var mode: String = str(pending_intro.get("recommended_mode", ""))
-	var cutscene: Dictionary = pending_intro.get("cutscene", {}) as Dictionary
+	# Some intro manifests carry "cutscene": null — a bare `as Dictionary` cast
+	# would raise an invalid-cast script error on those.
+	var cutscene_variant: Variant = pending_intro.get("cutscene", {})
+	var cutscene: Dictionary = cutscene_variant if cutscene_variant is Dictionary else {}
 	if pending_play_opening and mode in ["cutscene", "both"]:
 		if str(cutscene.get("zone_id", "")) == str(zone.get("zone_id", "")):
 			pending_cutscene_actions = (cutscene.get("actions", []) as Array).duplicate(true)
 	_suppress_cutscene = false
+	_prepared_zone_key = zone_key
+	return OK
 
-	# Only show the music loader if it isn't already warmed (the intro slides wait
-	# for it via is_world_ready_for_current_zone, so normally it's instant here).
+
+## General entry path used by saves and zone exits. These routes may still need
+## preparation because they do not pass through the chapter intro loading phase.
+func enter_current_zone() -> Error:
+	var prepare_error := await prepare_current_zone()
+	if prepare_error != OK:
+		return prepare_error
+
 	if not MusicManager.is_ready(GameManager.get_scene_context()):
 		loading_status.emit("Loading music...")
 	await MusicManager.load_and_play(GameManager.get_scene_context())
+	return _commit_prepared_zone_entry()
+
+
+## Mandatory intro handoff. All remote data and world building completed before
+## the slides opened, so this path performs no downloads and changes scene now.
+func enter_prepared_current_zone() -> Error:
+	if _prepared_zone_key != _current_zone_key():
+		push_error("Chapter intro finished without a prepared current zone")
+		return ERR_UNCONFIGURED
+	# Chapter music already started before the intro scene and must not restart
+	# when the final slide hands off to gameplay.
+	return _commit_prepared_zone_entry()
+
+
+func _commit_prepared_zone_entry() -> Error:
+	# Start caching later zones only after the intro has finished and gameplay is
+	# entering, never while the mandatory slides are on screen.
+	prefetch_remaining_zones()
+	# Runtime slide textures are no longer needed once the intro hands off.
+	pending_intro = {}
 	get_tree().change_scene_to_file(GameManager.WORLD_SCENE_PATH)
 	# Persist the new position + progression so a later "Continue" resumes here.
 	SaveManager.request_autosave()
 	return OK
-
-
-## True when the current zone is ready to enter without a loading screen: its
-## package is downloaded AND its chapter music is cached. The intro slides loop
-## until this holds.
-func is_world_ready_for_current_zone() -> bool:
-	var cached: bool = FileAccess.file_exists(_zone_cache_path(_current_zone_key()))
-	return cached and MusicManager.is_ready(scene_music_context())
 
 func take_pending_cutscene() -> Array:
 	var actions: Array = pending_cutscene_actions
@@ -482,6 +653,8 @@ func scene_music_context() -> Dictionary:
 func _clear_zone_cache() -> void:
 	_prefetching_zones.clear()
 	_prefetch_all_running = false
+	_prefetch_requested_chapter_index = -1
+	_prepared_zone_key = ""
 	var dir: DirAccess = DirAccess.open(CACHE_DIR)
 	if dir == null:
 		return
@@ -522,39 +695,64 @@ func _ensure_zone_cached(zone_key: String, package_url: String) -> Error:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(cache_path))  # drop partial
 	return err
 
-## Start downloading the current zone's package AND warming its music in the
-## background. Called while the chapter intro slides are showing so the world is
-## ready the instant the slides finish. Safe to call more than once.
-func prefetch_current_zone() -> void:
+## Background-download the current chapter one zone at a time. Only after every
+## package in it is cached, continue with the next chapter so advancing there is
+## instant too. Calls made while the worker is busy are remembered (for example
+## when the player travels to another chapter from the world map).
+func prefetch_remaining_zones() -> void:
 	if not active:
 		return
-	var zone: Dictionary = current_zone()
-	if zone.is_empty():
-		return
-	var zone_key: String = _current_zone_key()
-	# Music is a separate endpoint — fetch it in parallel (fire-and-forget).
-	MusicManager.prefetch(scene_music_context())
-	await _ensure_zone_cached(zone_key, api_url(str(zone.get("package_url", ""))))
-
-## Background-download every other zone of the current chapter so scene-to-scene
-## transitions are instant once cached. Runs one zone at a time.
-func prefetch_remaining_zones() -> void:
+	_prefetch_requested_chapter_index = chapter_index
 	if _prefetch_all_running:
 		return
 	_prefetch_all_running = true
-	MusicManager.prefetch(scene_music_context())
+	while active and _prefetch_requested_chapter_index >= 0:
+		var requested_index := _prefetch_requested_chapter_index
+		_prefetch_requested_chapter_index = -1
+		var current_chapter_complete := await _prefetch_chapter_zones(requested_index)
+		if current_chapter_complete and active:
+			await _prefetch_chapter_zones(requested_index + 1)
+	_prefetch_all_running = false
+
+
+## Cache every zone package (and warm the music) for one chapter without changing
+## chapter_index/zone_index or loading that chapter's catalogs into live managers.
+## Returns false when a package fails so the following chapter is not started
+## before the requested chapter is genuinely complete.
+func _prefetch_chapter_zones(target_chapter_index: int) -> bool:
+	var chapter_items: Array = chapters()
+	if target_chapter_index < 0 or target_chapter_index >= chapter_items.size():
+		return true
+	if not (chapter_items[target_chapter_index] is Dictionary):
+		return false
+	var chapter: Dictionary = chapter_items[target_chapter_index] as Dictionary
 	var run_id: String = str(flow.get("run_id", ""))
-	for entry in current_chapter_zones():
+	MusicManager.prefetch({
+		"run_id": run_id,
+		"chapter": int(chapter.get("chapter", target_chapter_index + 1)),
+	})
+	for entry in chapter.get("zones", []) as Array:
 		if not active:
-			break
+			return false
 		if not (entry is Dictionary):
 			continue
 		var zid: String = str((entry as Dictionary).get("zone_id", ""))
 		if zid.is_empty():
 			continue
-		var zkey: String = "%s::%d::%s" % [run_id, chapter_index, zid]
-		await _ensure_zone_cached(zkey, api_url(str((entry as Dictionary).get("package_url", ""))))
-	_prefetch_all_running = false
+		var zkey: String = "%s::%d::%s" % [run_id, target_chapter_index, zid]
+		var err := await _ensure_zone_cached(
+			zkey,
+			api_url(str((entry as Dictionary).get("package_url", "")))
+		)
+		if err != OK:
+			print("[ChapterFlow] chapter prefetch stopped chapter=%d zone=%s err=%d" % [
+				int(chapter.get("chapter", target_chapter_index + 1)), zid, err,
+			])
+			return false
+	print("[ChapterFlow] chapter %d cached in background" % int(
+		chapter.get("chapter", target_chapter_index + 1)
+	))
+	return true
 
 func is_zone_prefetch_in_progress() -> bool:
 	return _prefetching_zones.has(_current_zone_key())
@@ -609,6 +807,42 @@ func _abort_to_start(reason: String) -> void:
 	print("[ChapterFlow] aborting flow: %s" % reason)
 	active = false
 	get_tree().change_scene_to_file(START_SCENE_PATH)
+
+# ── world gacha (reincarnation screen) ───────────────────────────────────────
+
+## Up to `count` random playable worlds for the reincarnation screen. Each entry
+## has run_id + ready; ready ones carry name/tagline/traits (EN+VI), accent_color
+## and gate_image_url. [] on connection failure.
+func fetch_world_candidates(count: int = 3) -> Array:
+	var response: Dictionary = await _http_get_json("/api/godot/worlds/candidates?count=%d" % count)
+	if not bool(response.get("ok", false)):
+		return []
+	return response.get("candidates", []) as Array
+
+## Ask the server to generate a world's identity (name + gate art) on the spot —
+## the fallback when the gacha drew a world whose identity was never pre-built.
+## Generation runs an LLM call plus one image render, so this can take minutes;
+## the goddess "searching" phase is designed to cover exactly this wait.
+func request_world_identity(run_id: String) -> Dictionary:
+	var request := HTTPRequest.new()
+	request.timeout = 600.0
+	add_child(request)
+	var body: String = JSON.stringify({"run_id": run_id, "provider": "openai_extension"})
+	var start_error: Error = request.request(
+		api_url("/api/world-identity/generate"),
+		["Content-Type: application/json"],
+		HTTPClient.METHOD_POST,
+		body,
+	)
+	if start_error != OK:
+		request.queue_free()
+		return {}
+	var response: Array = await request.request_completed
+	request.queue_free()
+	if int(response[0]) != HTTPRequest.RESULT_SUCCESS:
+		return {}
+	var parsed: Variant = JSON.parse_string((response[3] as PackedByteArray).get_string_from_utf8())
+	return parsed as Dictionary if parsed is Dictionary else {}
 
 # ── http helpers ──────────────────────────────────────────────────────────────
 

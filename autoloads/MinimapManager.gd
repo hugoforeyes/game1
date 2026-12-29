@@ -81,7 +81,8 @@ func _toggle() -> void:
 	if _open:
 		_close()
 		return
-	if GameManager.ui_blocking_input or not ChapterFlow.active:
+	if GameManager.ui_blocking_input or WorldInteractionManager.is_scenario_locked() \
+			or not ChapterFlow.active:
 		return
 	var minimap: Dictionary = ChapterFlow.current_chapter().get("minimap", {}) as Dictionary
 	if (minimap.get("zones", []) as Array).is_empty():
@@ -89,6 +90,8 @@ func _toggle() -> void:
 	_open = true
 	_showing_world = false
 	GameManager.ui_blocking_input = true
+	AudioManager.play("cloth")
+	AudioManager.play("ui_open")
 	_ensure_view()
 	_refresh_active_view()
 	_update_tab_bar()
@@ -100,6 +103,8 @@ func _toggle() -> void:
 
 
 func _close() -> void:
+	if _open:
+		AudioManager.play("ui_close")
 	_open = false
 	GameManager.ui_blocking_input = false
 	if _view != null:
@@ -215,6 +220,8 @@ func _set_showing_world(world: bool) -> void:
 	if _showing_world == world:
 		return
 	_showing_world = world
+	AudioManager.play("ui_tab")
+	AudioManager.play("book_flip")
 	_refresh_active_view()
 	_update_tab_bar()
 

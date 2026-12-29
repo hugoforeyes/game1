@@ -93,11 +93,7 @@ func _animate_light(light: PointLight2D, cfg: Dictionary, idx: int) -> void:
 
 func _setup_ambient(world: Node2D, package_data: Dictionary) -> void:
 	var lighting: Dictionary = package_data.get("lighting", {}) as Dictionary
-<<<<<<< HEAD
-	var level: float = maxf(float(lighting.get("base_light_level", 0.5)), 0.35)
-=======
 	var level_percent: float = clampf(float(lighting.get("base_light_level", 0.5)), 0.0, 1.0)
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 
 	_background_brightness = lerpf(MIN_BACKGROUND_BRIGHTNESS, MAX_BACKGROUND_BRIGHTNESS, level_percent)
 	_light_energy_scale = clampf(

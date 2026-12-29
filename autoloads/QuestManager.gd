@@ -1,6 +1,6 @@
 extends Node
 ## Quest system runtime: state machine, event bus, and all quest UI
-## (HUD tracker, journal, toasts, moral-choice dialog).
+## (HUD tracker, journal, full-screen announcements, hint toasts, moral choices).
 ##
 ## Quests arrive compiled from the server (chapter_quests step): objectives are
 ## bound to real scene NPCs/enemies/zones with four trackable kinds —
@@ -12,17 +12,23 @@ signal quests_changed
 ## Emitted whenever the player talks to an NPC (the quest "talk" beat). Used by the
 ## CutsceneDirector to fire npc_talked-triggered cutscenes.
 signal npc_talked(npc_id: String)
-## Emitted the moment a player has now heard all 3 hint levels for one objective —
-## QuestCompassView listens for this to start pointing toward the exact target.
+## Emitted the moment a player has heard all 3 narrative hint levels for one
+## objective. Wayfinding does not depend on this milestone.
 signal objective_fully_hinted(quest_id: String, objective_id: String)
+## Emitted after a moral choice resolves, carrying the applied-consequence
+## summary ({option_id, option_label, consequence_text, npc_reaction, chips})
+## the ceremony UI displays. Mirrored in last_choice_result.
+signal choice_resolved(result: Dictionary)
 
 const TOAST_SECONDS := 2.4
 const QuestTrackerViewScript = preload("res://scripts/ui/QuestTrackerView.gd")
 const QuestNotificationToastScript = preload("res://scripts/ui/QuestNotificationToast.gd")
 const PartyHudViewScript = preload("res://scripts/ui/PartyHudView.gd")
 const QuestJournalViewScript = preload("res://scripts/ui/QuestJournalView.gd")
+const MoralChoiceViewScript = preload("res://scripts/ui/MoralChoiceView.gd")
 
 var quests: Array = []
+var last_choice_result: Dictionary = {}  # summary of the most recent moral choice
 var quest_states: Dictionary = {}  # quest_id -> {state, objective_index, progress, choices}
 var revealed_hints: Dictionary = {} # quest_id:objective_id -> level -> display payload
 var tracked_quest_id: String = ""
@@ -52,16 +58,13 @@ var _tracker_layer: CanvasLayer = null
 var _toast_host: Control
 var _toast_queue: Array = []
 var _toast_busy: bool = false
+var _active_toast_payload: Dictionary = {}
+var _active_toast_panel: Control = null
+var _active_toast_tween: Tween = null
 var _journal_root: Control
 var _journal_view
 var _journal_open: bool = false
-var _choice_root: Control
-var _choice_prompt: Label
-var _choice_options_box: VBoxContainer
-var _choice_open: bool = false
-var _choice_index: int = 0
-var _choice_payload: Dictionary = {}
-var _choice_showing_consequence: bool = false
+var _choice_open: bool = false  # a MoralChoiceView ceremony currently owns the screen
 var _pending_choices: Array = []
 
 
@@ -84,6 +87,11 @@ func reset() -> void:
 	_chapter_snapshots = {}
 	_pending_choices.clear()
 	_toast_queue.clear()
+	if _active_toast_tween != null and _active_toast_tween.is_valid():
+		_active_toast_tween.kill()
+	_active_toast_tween = null
+	_active_toast_payload = {}
+	_active_toast_panel = null
 	_toast_busy = false
 	if _toast_host != null:
 		for child in _toast_host.get_children():
@@ -163,6 +171,7 @@ func load_chapter_quests(chapter_quests: Array) -> void:
 	revealed_hints = {}
 	tracked_quest_id = ""
 	visited_zones = {}
+	choice_illustrations = {}
 	for quest in chapter_quests:
 		if not (quest is Dictionary):
 			continue
@@ -198,6 +207,9 @@ func notify_zone_entered(zone_id: String) -> void:
 			_activate_quest(quest)
 	_progress_reach_objectives()
 	_settle_collect_objectives()
+	_settle_defeat_objectives()
+	for quest in quests:
+		_queue_current_automatic_choice(quest)
 	quests_changed.emit()
 	_refresh_tracker()
 
@@ -209,8 +221,14 @@ func _activate_quest(quest: Dictionary) -> void:
 	state["state"] = "active"
 	if tracked_quest_id.is_empty():
 		tracked_quest_id = str(quest.get("id", ""))
-	_push_toast("new_quest", quest)
+	_queue_quest_announcement("new_quest", quest)
 	_skip_unavailable_objectives(quest)
+	_queue_current_automatic_choice(quest)
+	# The first actionable objective deserves the same narrative hand-off as every
+	# later objective. If this beat immediately satisfies it, the collapse policy
+	# replaces it with the newest still-actionable objective before playback.
+	if not _current_objective(quest).is_empty():
+		_queue_quest_announcement("objective", quest)
 	_finish_quest_if_exhausted(quest)
 
 
@@ -227,7 +245,6 @@ func _quest_giver_zone(quest: Dictionary) -> String:
 
 
 func notify_npc_talked(npc_id: String) -> void:
-	npc_talked.emit(npc_id)
 	# Talking to a quest giver is how that quest BEGINS — the NPC asks for help, and
 	# only then do its objectives appear. This is what makes the chain feel like a
 	# story ("meet Arlo → he sends you to the field → bring the petals back to him").
@@ -260,6 +277,13 @@ func notify_npc_talked(npc_id: String) -> void:
 				_try_deliver(quest, objective)
 	_grant_current_npc_collect_objectives(npc_id)
 	_settle_collect_objectives()
+	_settle_defeat_objectives()
+	# Emit only after every synchronous talk/choice/collect mutation above. Planned
+	# cutscenes use connects.from as a prerequisite, so observers must see the
+	# objective that this conversation just completed. Keep this before
+	# quests_changed so the specific npc_talked beat retains queue priority over a
+	# generic quest-progress beat raised by the same conversation.
+	npc_talked.emit(npc_id)
 	quests_changed.emit()
 	_refresh_tracker()
 
@@ -385,6 +409,37 @@ func _settle_collect_objectives() -> bool:
 			var state: Dictionary = _state_of(quest)
 			state["progress"] = owned
 			if owned >= int(objective.get("count", 1)):
+				_complete_current_objective(quest)
+				changed = true
+			else:
+				break
+	return changed
+
+
+## Re-evaluate every active quest's CURRENT objective against the enemies the
+## player has ALREADY defeated or spared. notify_enemy_defeated() only fires at the
+## instant a foe dies, so an enemy slain BEFORE its defeat objective became active
+## (e.g. clearing the Ash Forest trail before the quest reaches "defeat the beasts")
+## would otherwise never register — and since defeated enemies never respawn
+## (Main._spawn_enemies skips defeated_enemy_ids), the objective could never be
+## completed and the quest would soft-lock. Calling this whenever an objective
+## advances / a zone is entered makes a target-id defeat order-independent, the exact
+## mirror of _settle_collect_objectives for collect steps. Count-based defeats carry
+## no single id to look up, so they stay handled by Main's zone-cleared safety net.
+func _settle_defeat_objectives() -> bool:
+	var changed := false
+	for quest in quests:
+		var guard := 0
+		while guard < 12:
+			guard += 1
+			var objective: Dictionary = _current_objective(quest)
+			if objective.is_empty() or str(objective.get("kind")) != "defeat":
+				break
+			var target: String = str(objective.get("target_enemy_id", ""))
+			if target.is_empty():
+				break
+			if GameManager.defeated_enemy_ids.has(target) \
+					or GameManager.spared_enemy_ids.has(target):
 				_complete_current_objective(quest)
 				changed = true
 			else:
@@ -576,6 +631,29 @@ func completed_objective_count(quest_id: String) -> int:
 			return 0
 
 
+func objective_index_of(quest_id: String, objective_id: String) -> int:
+	## Zero-based position of an objective inside its quest, or -1 when either id is
+	## unknown. Read against `completed_objective_count` this answers "how far past
+	## this beat is the player" — which is what the zone play script needs to tell a
+	## beat that is due from one whose moment has already gone by.
+	## Objective ids are looked up in the authored array rather than assumed to be
+	## shaped o1/o2/… (same reason has_reached_story_ref does it that way).
+	for quest in quests:
+		if not (quest is Dictionary) or str((quest as Dictionary).get("id", "")) != quest_id:
+			continue
+		var objectives: Array = (quest as Dictionary).get("objectives", []) as Array
+		for index in range(objectives.size()):
+			if not (objectives[index] is Dictionary):
+				continue
+			var authored_id := str((objectives[index] as Dictionary).get("id", "")).strip_edges()
+			if authored_id.is_empty():
+				authored_id = "o%d" % (index + 1)
+			if authored_id == objective_id:
+				return index
+		return -1
+	return -1
+
+
 func is_objective_active(quest_id: String, objective_id: String) -> bool:
 	## True if this quest is active AND the given objective is its current one.
 	## Used to gate NPC hint options so a hint only appears while the player is
@@ -585,6 +663,30 @@ func is_objective_active(quest_id: String, objective_id: String) -> bool:
 			continue
 		var objective: Dictionary = _current_objective(quest)
 		return not objective.is_empty() and str(objective.get("id")) == objective_id
+	return false
+
+
+func quest_state_name(quest_id: String) -> String:
+	## Small read-only contract for zone scenario gating. In particular, a side
+	## quest's zone-enter setup must not run before the player accepts the quest.
+	return str((quest_states.get(quest_id, {}) as Dictionary).get("state", ""))
+
+
+func is_quest_started(quest_id: String) -> bool:
+	return quest_state_name(quest_id) in ["active", "completed"]
+
+
+func will_start_on_zone_entry(quest_id: String, zone_id: String) -> bool:
+	## Main constructs the imported world before notify_zone_entered(). This lets
+	## the scenario pre-apply setup for an environmental/auto quest that will be
+	## activated synchronously on this entry, avoiding a one-frame ambush flash.
+	if quest_state_name(quest_id) != "inactive":
+		return false
+	for quest in quests:
+		if str((quest as Dictionary).get("id", "")) != quest_id:
+			continue
+		return _quest_giver_npc(quest as Dictionary).is_empty() \
+			and _quest_start_zone(quest as Dictionary) == zone_id
 	return false
 
 
@@ -616,7 +718,8 @@ func reveal_hint(
 	hints_by_level[level_key] = payload
 	revealed_hints[key] = hints_by_level
 	if is_new:
-		_toast_queue.append({"kind": "hint", "hint": payload})
+		if not AnnouncementCenter.enqueue("hint", {"hint": payload}):
+			_toast_queue.append({"kind": "hint", "hint": payload})
 		if hints_by_level.size() >= 3:
 			objective_fully_hinted.emit(quest_id, objective_id)
 	_refresh_tracker()
@@ -625,7 +728,7 @@ func reveal_hint(
 
 func is_objective_fully_hinted(quest_id: String, objective_id: String) -> bool:
 	## True once the player has heard all 3 hint levels (L1 vague -> L3 exact) for
-	## this objective — QuestCompassView's gate for showing a precise pointer.
+	## this objective. Used for hint progress; the quest compass is always available.
 	var key := "%s:%s" % [quest_id, objective_id]
 	return (revealed_hints.get(key, {}) as Dictionary).size() >= 3
 
@@ -657,6 +760,48 @@ func tracked_quest_and_objective() -> Dictionary:
 	if display_quest.is_empty():
 		return {}
 	return {"quest": display_quest, "objective": _current_objective(display_quest)}
+
+
+func main_quest_to_receive() -> Dictionary:
+	## The next inactive main quest that can be accepted from an NPC. This is the
+	## compass fallback when the player has no active quest objective yet.
+	for quest in quests:
+		if str(quest.get("type", "main")) != "main":
+			continue
+		if str(_state_of(quest).get("state", "inactive")) != "inactive":
+			continue
+		var npc_id := _quest_giver_npc(quest)
+		if npc_id.is_empty():
+			continue
+		return {
+			"quest": quest,
+			"npc_id": npc_id,
+			"zone_id": _quest_giver_zone(quest),
+		}
+	return {}
+
+
+func side_quest_offers_in_zone(zone_id: String) -> Array[Dictionary]:
+	## Inactive side quests offered by NPCs in this exact zone. The zone match is
+	## deliberate: the secondary compass must never lead through an exit merely
+	## to advertise optional content somewhere else.
+	var offers: Array[Dictionary] = []
+	if zone_id.is_empty():
+		return offers
+	for quest in quests:
+		if str(quest.get("type", "main")) != "side":
+			continue
+		if str(_state_of(quest).get("state", "inactive")) != "inactive":
+			continue
+		var npc_id := _quest_giver_npc(quest)
+		if npc_id.is_empty() or _quest_giver_zone(quest) != zone_id:
+			continue
+		offers.append({
+			"quest": quest,
+			"npc_id": npc_id,
+			"zone_id": zone_id,
+		})
+	return offers
 
 
 func is_tracked_objective_active(quest_id: String, objective_id: String) -> bool:
@@ -713,6 +858,41 @@ func stage_unlocked(unlock: Dictionary) -> bool:
 			return false
 
 
+func has_reached_story_ref(story_ref: String) -> bool:
+	## Resolve chapter_cutscene_plan.connects.from against live quest progress.
+	## Objective IDs are looked up in the authored quest array instead of assuming
+	## that every ID is numerically shaped like o1/o2/etc.
+	var ref := story_ref.strip_edges()
+	if ref == "chapter_start":
+		return true
+	var separator := ref.rfind(":")
+	if separator <= 0 or separator >= ref.length() - 1:
+		return false
+	var quest_id := ref.left(separator)
+	var milestone := ref.substr(separator + 1)
+	var quest_definition: Dictionary = {}
+	for quest in quests:
+		if quest is Dictionary and str((quest as Dictionary).get("id", "")) == quest_id:
+			quest_definition = quest as Dictionary
+			break
+	if quest_definition.is_empty():
+		return false
+	if milestone == "complete":
+		return str(_state_of(quest_definition).get("state", "")) == "completed"
+
+	var objectives: Array = quest_definition.get("objectives", []) as Array
+	for index in range(objectives.size()):
+		if not (objectives[index] is Dictionary):
+			continue
+		var objective: Dictionary = objectives[index] as Dictionary
+		var objective_id := str(objective.get("id", "")).strip_edges()
+		if objective_id.is_empty():
+			objective_id = "o%d" % (index + 1)
+		if objective_id == milestone:
+			return completed_objective_count(quest_id) >= index + 1
+	return false
+
+
 # ── internals ─────────────────────────────────────────────────────────────────
 
 
@@ -757,6 +937,15 @@ func _progress_reach_objectives() -> void:
 			var objective: Dictionary = _current_objective(quest)
 			if objective.is_empty() or str(objective.get("kind")) != "reach":
 				continue
+			# An escort must arrive WITH the player after its objective begins. A
+			# historical visit to the destination cannot auto-complete it at the
+			# source and skip the whole follow/protection sequence.
+			var escort_value: Variant = objective.get("escort", {})
+			if escort_value is Dictionary and not (escort_value as Dictionary).is_empty():
+				if current_zone_id == str(objective.get("zone_id", "")):
+					_complete_current_objective(quest)
+					advanced = true
+				continue
 			# Completes only once the player has genuinely set foot in the target zone
 			# (exact match against visited zones), never via a play-order shortcut.
 			if visited_zones.has(str(objective.get("zone_id"))):
@@ -774,13 +963,64 @@ func _complete_current_objective(quest: Dictionary) -> void:
 	if state["objective_index"] >= objectives.size():
 		_finish_quest(quest)
 	else:
-		_push_toast("objective", quest)
+		_queue_current_automatic_choice(quest)
+		_queue_quest_announcement("objective", quest)
 		print("[Quest] %s objective %d/%d" % [quest.get("id"), state["objective_index"], objectives.size()])
 
 
-func choose_option(option_id: String) -> void:
-	var quest: Dictionary = _choice_payload.get("quest", {}) as Dictionary
-	resolve_quest_choice(str(quest.get("id", "")), option_id)
+## Card illustrations for the chapter's moral choice, keyed by option id —
+## prefetched by ChapterFlow at chapter load (from each option's
+## illustration_url, painted by the zone-level scene_choice_illustrations
+## step), consumed by MoralChoiceView. Cleared with each chapter's quests.
+var choice_illustrations: Dictionary = {}
+
+
+func set_choice_illustration(option_id: String, texture: Texture2D) -> void:
+	if option_id.is_empty() or texture == null:
+		return
+	choice_illustrations[option_id] = texture
+
+
+func choice_illustration(option_id: String) -> Texture2D:
+	return choice_illustrations.get(option_id) as Texture2D
+
+
+func _queue_current_automatic_choice(quest: Dictionary) -> void:
+	## Quest V2 can model a choice between two different people/actions, so there
+	## is intentionally no single target_npc_id to talk to. Queue that choice when
+	## it becomes current in its zone. Choices with a concrete NPC retain the
+	## established conversation hand-off.
+	var objective := _current_objective(quest)
+	if objective.is_empty() or str(objective.get("kind", "")) != "choice" \
+			or not str(objective.get("target_npc_id", "")).is_empty() \
+			or str(objective.get("zone_id", "")) != current_zone_id:
+		return
+	var quest_id := str(quest.get("id", ""))
+	var objective_id := str(objective.get("id", ""))
+	var state := _state_of(quest)
+	if (state.get("choices", {}) as Dictionary).has(objective_id):
+		return
+	for pending in _pending_choices:
+		if str(((pending as Dictionary).get("quest", {}) as Dictionary).get("id", "")) == quest_id:
+			return
+	_pending_choices.append({"quest": quest, "objective": objective})
+
+
+## The {quest, objective} payload for a quest whose CURRENT objective is an
+## unresolved moral choice — {} otherwise. ChatBox uses this to decide whether a
+## choice node hands off to the ceremony, and the ceremony itself feeds on it.
+func dialogue_choice_payload(quest_id: String) -> Dictionary:
+	for quest in quests:
+		if str(quest.get("id")) != quest_id:
+			continue
+		var objective: Dictionary = _current_objective(quest)
+		if objective.is_empty() or str(objective.get("kind")) != "choice":
+			return {}
+		var state: Dictionary = _state_of(quest)
+		if (state.get("choices", {}) as Dictionary).has(str(objective.get("id"))):
+			return {}
+		return {"quest": quest, "objective": objective}
+	return {}
 
 
 ## Resolve a quest's moral choice from inside a conversation tree (an option's
@@ -822,8 +1062,19 @@ func resolve_quest_choice(quest_id: String, option_id: String) -> bool:
 				kept_choices.append(payload)
 		_pending_choices = kept_choices
 		choices[str(objective.get("id"))] = option_id
-		_apply_choice_outcome(outcome)
+		var chips: Array = _apply_choice_outcome(outcome)
 		_complete_current_objective(quest)
+		last_choice_result = {
+			"quest_id": quest_id,
+			"objective_id": str(objective.get("id", "")),
+			"option_id": option_id,
+			"option_label": str(selected.get("label", "")),
+			"consequence_text": str(selected.get("consequence_text", "")),
+			"npc_reaction": str(selected.get("npc_reaction", "")),
+			"npc_id": str(objective.get("target_npc_id", "")),
+			"chips": chips,
+		}
+		choice_resolved.emit(last_choice_result)
 		quests_changed.emit()
 		_refresh_tracker()
 		print("[Quest] %s choice resolved in dialogue -> %s" % [quest_id, option_id])
@@ -831,16 +1082,147 @@ func resolve_quest_choice(quest_id: String, option_id: String) -> bool:
 	return false
 
 
-func _apply_choice_outcome(outcome: Dictionary) -> void:
+## Apply every mechanical consequence of a choice outcome and return the display
+## "chips" the ceremony UI shows: [{icon, text, tone: "gain"|"loss"|"neutral"}].
+## Flags/relationships/actor-states were already recorded by
+## NarrativeState.record_choice — here they only produce their chips.
+func _apply_choice_outcome(outcome: Dictionary) -> Array:
+	var chips: Array = []
+
 	for grant in outcome.get("give_items", []) as Array:
 		if not (grant is Dictionary):
 			continue
 		var item_id := str((grant as Dictionary).get("item_id", ""))
-		if not item_id.is_empty():
-			InventoryManager.add_item(item_id, maxi(1, int((grant as Dictionary).get("count", 1))))
-	var xp := maxi(0, int(outcome.get("xp", 0)))
+		# add_item silently refuses ids missing from the catalog — only show the
+		# chip for a grant that can actually land.
+		if item_id.is_empty() or InventoryManager.item_def(item_id).is_empty():
+			continue
+		var count := maxi(1, int((grant as Dictionary).get("count", 1)))
+		InventoryManager.add_item(item_id, count)
+		chips.append({
+			"icon": "item", "tone": "gain",
+			"text": "Nhận: %s" % _item_display_name(item_id, str((grant as Dictionary).get("name", ""))),
+		})
+
+	for taken in outcome.get("take_items", []) as Array:
+		if not (taken is Dictionary):
+			continue
+		var item_id := str((taken as Dictionary).get("item_id", ""))
+		if item_id.is_empty():
+			continue
+		var count := maxi(1, int((taken as Dictionary).get("count", 1)))
+		if InventoryManager.remove_item(item_id, count):
+			chips.append({
+				"icon": "item", "tone": "loss",
+				"text": "Mất: %s" % _item_display_name(item_id, str((taken as Dictionary).get("name", ""))),
+			})
+
+	var xp := int(outcome.get("xp", 0))
 	if xp > 0:
 		GameManager.grant_party_xp(xp)
+		chips.append({"icon": "xp", "tone": "gain", "text": "+%d KN" % xp})
+	elif xp < 0:
+		var lost: int = GameManager.lose_xp(-xp)
+		if lost > 0:
+			chips.append({"icon": "xp", "tone": "loss", "text": "-%d KN" % lost})
+
+	var hp_pct := float(outcome.get("hp_percent", 0))
+	if hp_pct != 0.0:
+		var applied: int = GameManager.apply_hp_percent(hp_pct)
+		if applied != 0:
+			chips.append({
+				"icon": "hp_gain" if applied > 0 else "hp_loss",
+				"tone": "gain" if applied > 0 else "loss",
+				"text": "%+d Máu" % applied,
+			})
+
+	for change in outcome.get("relationships", []) as Array:
+		if not (change is Dictionary):
+			continue
+		var npc_id := str((change as Dictionary).get("npc_id", ""))
+		var delta := int((change as Dictionary).get("delta", 0))
+		if npc_id.is_empty() or delta == 0:
+			continue
+		chips.append({
+			"icon": "bond_gain" if delta > 0 else "bond_break",
+			"tone": "gain" if delta > 0 else "loss",
+			"text": "%s %+d" % [_npc_display_name(npc_id, str((change as Dictionary).get("name", ""))), delta],
+		})
+
+	for entry in outcome.get("party", []) as Array:
+		if not (entry is Dictionary):
+			continue
+		var npc_id := str((entry as Dictionary).get("npc_id", ""))
+		var action := str((entry as Dictionary).get("action", ""))
+		if PartyManager.force_party_change(npc_id, action):
+			var display := _npc_display_name(npc_id, str((entry as Dictionary).get("name", "")))
+			chips.append({
+				"icon": "party_leave", "tone": "loss" if action == "leave" else "gain",
+				"text": ("%s rời đội" % display) if action == "leave" else ("%s gia nhập" % display),
+			})
+
+	var scaling: Dictionary = outcome.get("enemy_level_delta", {}) as Dictionary \
+		if outcome.get("enemy_level_delta") is Dictionary else {}
+	var scale_delta := int(scaling.get("delta", 0))
+	if scale_delta != 0:
+		var zone := str(scaling.get("zone_id", ""))
+		if str(scaling.get("scope", "zone")) == "zone" and zone.is_empty():
+			zone = current_zone_id
+		elif str(scaling.get("scope", "zone")) == "chapter":
+			zone = ""
+		NarrativeState.add_enemy_level_mod(_current_chapter_number(), zone, scale_delta)
+		chips.append({
+			"icon": "enemy_up",
+			"tone": "loss" if scale_delta > 0 else "gain",
+			"text": "Kẻ địch mạnh hơn" if scale_delta > 0 else "Kẻ địch yếu đi",
+		})
+
+	for entry in outcome.get("actor_states", []) as Array:
+		if not (entry is Dictionary):
+			continue
+		var actor_id := str((entry as Dictionary).get("actor_id", (entry as Dictionary).get("npc_id", "")))
+		if actor_id.is_empty():
+			continue
+		var state := str((entry as Dictionary).get("state", "")).strip_edges().to_lower()
+		if state in ["dead", "died", "killed"]:
+			chips.append({"icon": "death", "tone": "loss", "text": "%s đã chết" % _npc_display_name(actor_id, "")})
+		elif state in ["hidden", "removed", "despawned", "gone"]:
+			chips.append({"icon": "party_leave", "tone": "neutral", "text": "%s đã rời đi" % _npc_display_name(actor_id, "")})
+
+	return chips
+
+
+func _item_display_name(item_id: String, authored_name: String = "") -> String:
+	if not authored_name.is_empty():
+		return authored_name
+	var definition: Dictionary = InventoryManager.item_def(item_id)
+	var display := str(definition.get("name", "")).strip_edges()
+	return display if not display.is_empty() else _prettify_id(item_id)
+
+
+func _npc_display_name(npc_id: String, authored_name: String = "") -> String:
+	if not authored_name.is_empty():
+		return authored_name
+	var from_party := PartyManager.companion_name(npc_id)
+	if from_party != npc_id:
+		return from_party
+	return _prettify_id(npc_id)
+
+
+func _prettify_id(raw_id: String) -> String:
+	var cleaned := raw_id
+	for prefix in ["world_npc_", "world_item_", "world_enemy_", "npc_", "item_", "enemy_"]:
+		if cleaned.begins_with(prefix):
+			cleaned = cleaned.substr(prefix.length())
+			break
+	return cleaned.replace("_", " ").capitalize()
+
+
+func _current_chapter_number() -> int:
+	var flow := get_node_or_null("/root/ChapterFlow")
+	if flow != null and flow.has_method("current_chapter"):
+		return int((flow.call("current_chapter") as Dictionary).get("chapter", 0))
+	return 0
 
 
 func _skip_unavailable_objectives(quest: Dictionary) -> void:
@@ -877,7 +1259,11 @@ func _finish_quest(quest: Dictionary) -> void:
 	InventoryManager.grant_linked_items(
 		"quest_reward", "", current_zone_id, str(quest.get("id", "")),
 	)
-	_push_toast("quest_complete", quest)
+	# If the newly announced objective was satisfied synchronously in the same
+	# gameplay beat, it is no longer actionable. Do not make the player dismiss a
+	# stale objective card immediately before the completion ceremony.
+	_drop_pending_objective_notifications(str(quest.get("id", "")))
+	_queue_quest_announcement("quest_complete", quest)
 	print("[Quest] completed %s (+%d XP)" % [quest.get("id"), xp])
 
 
@@ -908,13 +1294,13 @@ func _ensure_ui() -> void:
 	_tracker_view.visible = false
 	_tracker_layer.add_child(_tracker_view)
 
-	# Toast host (top-center; the layer runs at scale 2 → design width = vp/2)
+	# Lightweight hint host (top-center). Quest/objective state changes never use
+	# this layer; AnnouncementCenter owns their full-screen ceremony everywhere.
 	_toast_host = Control.new()
 	_toast_host.position = Vector2(get_viewport().get_visible_rect().size.x / 4.0, 0)
 	_ui.add_child(_toast_host)
 
 	_build_journal()
-	_build_choice_dialog()
 
 
 func _build_journal() -> void:
@@ -931,47 +1317,24 @@ func _build_journal() -> void:
 		InventoryManager.inventory_changed.connect(_refresh_open_journal)
 
 
-func _build_choice_dialog() -> void:
-	_choice_root = Control.new()
-	_choice_root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_choice_root.visible = false
-	_ui.add_child(_choice_root)
-
-	var dim := ColorRect.new()
-	dim.color = Color(0.01, 0.01, 0.04, 0.78)
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_choice_root.add_child(dim)
-
-	var design: Vector2 = get_viewport().get_visible_rect().size / 2.0
-	var panel := UiKit.make_panel(Rect2((design.x - 340.0) * 0.5, (design.y - 150.0) * 0.5, 340, 150))
-	_choice_root.add_child(panel)
-
-	var header := UiKit.make_label("LỰA CHỌN", 9, UiKit.COLOR_ACCENT)
-	header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	header.position = Vector2(0, 8)
-	header.size = Vector2(340, 12)
-	panel.add_child(header)
-
-	_choice_prompt = UiKit.make_label("", 7, UiKit.COLOR_TEXT)
-	_choice_prompt.position = Vector2(16, 26)
-	_choice_prompt.size = Vector2(308, 52)
-	_choice_prompt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	panel.add_child(_choice_prompt)
-
-	_choice_options_box = VBoxContainer.new()
-	_choice_options_box.position = Vector2(24, 84)
-	_choice_options_box.size = Vector2(292, 56)
-	_choice_options_box.add_theme_constant_override("separation", 8)
-	panel.add_child(_choice_options_box)
-
-
 # ── UI behavior ───────────────────────────────────────────────────────────────
 
 
 func _process(_delta: float) -> void:
 	if _ui == null:
 		return
-	if not _toast_queue.is_empty() and not _toast_busy:
+	var cutscene_has_priority := CutsceneDirector.has_pending_playback()
+	var item_has_priority := InventoryManager.has_pending_item_notifications()
+	# ObjectInteractionView is modal while it reveals a silently granted item.
+	# Hold lightweight hint notices behind story ceremonies and other modals.
+	var modal_has_priority := GameManager.ui_blocking_input
+	var ceremony_has_priority := AnnouncementCenter.conversation_active \
+			or AnnouncementCenter.playing or AnnouncementCenter.has_pending()
+	var higher_priority_notification := cutscene_has_priority or item_has_priority \
+			or modal_has_priority or ceremony_has_priority
+	if higher_priority_notification and _toast_busy:
+		_defer_active_toast()
+	if not higher_priority_notification and not _toast_queue.is_empty() and not _toast_busy:
 		_show_next_toast()
 	var has_active: bool = quests.any(func(q): return str(_state_of(q).get("state")) == "active")
 	var hud_visible := has_active and not GameManager.ui_blocking_input and not _journal_open \
@@ -982,7 +1345,19 @@ func _process(_delta: float) -> void:
 		_tracker_view.position = Vector2(12.0, PartyHudViewScript.bottom_y + 12.0)
 
 	if not _pending_choices.is_empty() and not _choice_open and not GameManager.ui_blocking_input:
-		_open_choice(_pending_choices.pop_front() as Dictionary)
+		var narrative_owner := get_tree().get_first_node_in_group("narrative_playback_owner")
+		var scenario_or_cutscene_pending := narrative_owner != null \
+			and narrative_owner.has_method("has_pending_narrative_playback") \
+			and bool(narrative_owner.call("has_pending_narrative_playback"))
+		if not higher_priority_notification and not scenario_or_cutscene_pending:
+			var ready_choice_index := _pending_choice_index_for_current_zone()
+			if ready_choice_index >= 0:
+				var payload := _pending_choices[ready_choice_index] as Dictionary
+				_pending_choices.remove_at(ready_choice_index)
+				if not _open_choice(payload):
+					# A zone transition can land between readiness and opening.
+					# Keep the ceremony for the zone that owns its objective.
+					_pending_choices.insert(ready_choice_index, payload)
 
 func _refresh_tracker() -> void:
 	if _ui == null:
@@ -1023,73 +1398,107 @@ func _refresh_tracker() -> void:
 	})
 
 
-func _push_toast(kind: String, quest: Dictionary) -> void:
+func _queue_quest_announcement(kind: String, quest: Dictionary) -> void:
+	if kind not in ["new_quest", "objective", "quest_complete"]:
+		push_error("[Quest] unsupported quest announcement kind: %s" % kind)
+		return
 	var payload := {"kind": kind, "quest": quest.duplicate(true)}
 	if kind == "objective":
 		payload["objective"] = _current_objective(quest).duplicate(true)
 		payload["progress"] = int(_state_of(quest).get("progress", 0))
-	_toast_queue.append(payload)
+		# One beat can advance a quest through several objectives at once (a talk
+		# objective completing, then its next collect objective being granted and
+		# settled), queuing a notice per step. Collapse them so only the newest
+		# objective of this quest shows: drop any still-pending objective ceremony.
+		_drop_pending_objective_notifications(str(quest.get("id", "")))
+	# Quest-state changes are mandatory full-screen ceremonies in every gameplay
+	# context. Never fall back to the small top notification.
+	if not AnnouncementCenter.enqueue(kind, payload):
+		push_error("[Quest] AnnouncementCenter rejected mandatory '%s' ceremony" % kind)
+
+
+## Remove not-yet-shown objective ceremonies for one quest. Only pending entries
+## are touched; an announcement already on screen completes normally.
+func _drop_pending_objective_notifications(quest_id: String) -> void:
+	if quest_id.is_empty():
+		return
+	AnnouncementCenter.drop_pending_objectives(quest_id)
 
 
 func _show_next_toast() -> void:
 	_toast_busy = true
 	var item: Dictionary = _toast_queue.pop_front()
-	var panel = QuestNotificationToastScript.new()
+	_active_toast_payload = item
+	var panel: Control = QuestNotificationToastScript.new()
+	_active_toast_panel = panel
 	panel.setup(_notification_display_data(item))
 	panel.position = Vector2(-panel.size.x * 0.5, -panel.size.y - 8).round()
 	panel.scale = Vector2(0.96, 0.96)
 	panel.modulate.a = 0.0
 	_toast_host.add_child(panel)
+	AudioManager.play("ui_hint")
 	panel.animate_effects()
 
 	var tween := create_tween()
+	_active_toast_tween = tween
 	tween.tween_property(panel, "position:y", 8.0, 0.32).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tween.parallel().tween_property(panel, "modulate:a", 1.0, 0.18)
 	tween.parallel().tween_property(panel, "scale", Vector2.ONE, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tween.tween_interval(TOAST_SECONDS)
 	tween.tween_property(panel, "position:y", -panel.size.y - 8.0, 0.26).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	tween.parallel().tween_property(panel, "modulate:a", 0.0, 0.18)
-	tween.tween_callback(func() -> void:
-		panel.queue_free()
-		_toast_busy = false
-	)
+	tween.tween_callback(_finish_active_toast)
+
+
+func yield_notifications_to_cutscene() -> void:
+	## Main calls this synchronously when it queues a cutscene. Mandatory quest
+	## ceremonies wait in AnnouncementCenter; only an active lightweight hint needs
+	## to be returned to its queue here.
+	if _toast_busy:
+		_defer_active_toast()
+
+
+func yield_notifications_to_item() -> void:
+	## Item acquisition is shown before the updates it causes. AnnouncementCenter
+	## handles ceremony ordering; this interrupts only an active lightweight hint.
+	if _toast_busy:
+		_defer_active_toast()
+
+
+func _defer_active_toast() -> void:
+	if not _toast_busy:
+		return
+	if _active_toast_tween != null and _active_toast_tween.is_valid():
+		_active_toast_tween.kill()
+	_active_toast_tween = null
+	if is_instance_valid(_active_toast_panel):
+		_active_toast_panel.visible = false
+		_active_toast_panel.queue_free()
+	_active_toast_panel = null
+	if not _active_toast_payload.is_empty():
+		_toast_queue.push_front(_active_toast_payload)
+	_active_toast_payload = {}
+	_toast_busy = false
+
+
+func _finish_active_toast() -> void:
+	if is_instance_valid(_active_toast_panel):
+		_active_toast_panel.queue_free()
+	_active_toast_panel = null
+	_active_toast_tween = null
+	_active_toast_payload = {}
+	_toast_busy = false
 
 
 func _notification_display_data(item: Dictionary) -> Dictionary:
-	var kind := str(item.get("kind", "objective"))
-	var quest: Dictionary = item.get("quest", {}) as Dictionary
-	match kind:
-		"new_quest":
-			return {
-				"palette": "gold", "icon": "new_quest", "header": "NHIỆM VỤ MỚI",
-				"title": str(quest.get("title", "Nhiệm vụ mới")),
-				"subtitle": "Một hành trình mới đã bắt đầu",
-			}
-		"quest_complete":
-			return {
-				"palette": "gold", "icon": "new_quest", "header": "HOÀN THÀNH NHIỆM VỤ",
-				"title": str(quest.get("title", "Nhiệm vụ")),
-				"subtitle": "+%d XP" % int((quest.get("reward", {}) as Dictionary).get("xp", 0)),
-				"title_font_size": 7,
-			}
-		"hint":
-			var hint: Dictionary = item.get("hint", {}) as Dictionary
-			return {
-				"palette": "cyan", "icon": "new_objective", "header": "GỢI Ý MỚI",
-				"title": "Từ %s" % str(hint.get("npc_name", "NPC")),
-				"subtitle": "Đã cập nhật bảng gợi ý",
-			}
-		_:
-			var objective: Dictionary = item.get("objective", {}) as Dictionary
-			var subtitle := ""
-			if objective.has("count"):
-				subtitle = "%d / %d" % [int(item.get("progress", 0)), maxi(1, int(objective.get("count", 1)))]
-			return {
-				"palette": "cyan", "icon": "new_objective", "header": "MỤC TIÊU MỚI",
-				"title": str(objective.get("description", "Mục tiêu mới")),
-				"subtitle": subtitle,
-				"title_font_size": 6,
-			}
+	# Only hints retain the lightweight top-edge treatment. Quest, objective and
+	# completion updates are structurally unable to reach this renderer.
+	var hint: Dictionary = item.get("hint", {}) as Dictionary
+	return {
+		"palette": "cyan", "icon": "new_objective", "header": "GỢI Ý MỚI",
+		"title": "Từ %s" % str(hint.get("npc_name", "NPC")),
+		"subtitle": "Đã cập nhật bảng gợi ý",
+	}
 
 
 # ── journal ───────────────────────────────────────────────────────────────────
@@ -1102,11 +1511,14 @@ func _toggle_journal() -> void:
 		_journal_open = false
 		_journal_root.visible = false
 		GameManager.ui_blocking_input = false
+		AudioManager.play("book_close")
 		return
-	if GameManager.ui_blocking_input or _choice_open:
+	if GameManager.ui_blocking_input or _choice_open \
+			or WorldInteractionManager.is_scenario_locked():
 		return
 	_journal_open = true
 	GameManager.ui_blocking_input = true
+	AudioManager.play("book_open")
 	_refresh_journal()
 	_journal_root.visible = true
 	_journal_root.modulate.a = 0.0
@@ -1137,60 +1549,60 @@ func _on_journal_track_requested(quest_id: String) -> void:
 	_refresh_journal()
 
 
-# ── choice dialog ─────────────────────────────────────────────────────────────
+# ── choice ceremony ───────────────────────────────────────────────────────────
 
 
-func _open_choice(payload: Dictionary) -> void:
-	_choice_payload = payload
+## ChatBox hands a moral choice to the ceremony: mark it open (so _process
+## refuses to pop the fallback queue meanwhile) and drop the duplicate entry
+## notify_npc_talked queued for the same quest.
+func claim_choice_ceremony(quest_id: String) -> void:
 	_choice_open = true
-	_choice_index = 0
-	_choice_showing_consequence = false
-	GameManager.ui_blocking_input = true
-	var objective: Dictionary = payload.get("objective", {}) as Dictionary
-	_choice_prompt.text = str(objective.get("prompt", objective.get("description", "")))
-	_render_choice_options()
-	_choice_root.visible = true
-	_choice_root.modulate.a = 0.0
-	var tween := create_tween()
-	tween.tween_property(_choice_root, "modulate:a", 1.0, 0.25)
+	_pending_choices = _pending_choices.filter(func(payload) -> bool:
+		return str(((payload as Dictionary).get("quest", {}) as Dictionary).get("id", "")) != quest_id)
 
 
-func _render_choice_options() -> void:
-	for child in _choice_options_box.get_children():
-		child.queue_free()
-	var objective: Dictionary = _choice_payload.get("objective", {}) as Dictionary
-	var options: Array = objective.get("options", []) as Array
-	for index in range(options.size()):
-		var option: Dictionary = options[index] as Dictionary
-		var selected: bool = index == _choice_index
-		var entry := UiKit.make_label(
-			("> " if selected else "  ") + str(option.get("label", "")),
-			8,
-			UiKit.COLOR_ACCENT if selected else UiKit.COLOR_TEXT_DIM,
-		)
-		entry.size = Vector2(292, 12)
-		_choice_options_box.add_child(entry)
+func release_choice_ceremony() -> void:
+	_choice_open = false
 
 
-func _confirm_choice() -> void:
-	var objective: Dictionary = _choice_payload.get("objective", {}) as Dictionary
-	var options: Array = objective.get("options", []) as Array
-	if _choice_showing_consequence:
-		_choice_root.visible = false
-		_choice_open = false
-		GameManager.ui_blocking_input = false
-		var picked: Dictionary = options[_choice_index] as Dictionary if _choice_index < options.size() else {}
-		choose_option(str(picked.get("id", "a")))
-		return
-	if _choice_index >= options.size():
-		return
-	var option: Dictionary = options[_choice_index] as Dictionary
-	_choice_showing_consequence = true
-	_choice_prompt.text = str(option.get("consequence_text", "")) if not str(option.get("consequence_text", "")).is_empty() else str(option.get("label", ""))
-	for child in _choice_options_box.get_children():
-		child.queue_free()
-	var hint := UiKit.make_label("ENTER  tiếp tục", 7, UiKit.COLOR_TEXT_DIM)
-	_choice_options_box.add_child(hint)
+## Fallback trigger: the player talked to the choice's target NPC but the
+## conversation tree never routed into the choice node — the ceremony still
+## plays, just without a conversation to hand off from.
+func _pending_choice_index_for_current_zone() -> int:
+	var index := 0
+	while index < _pending_choices.size():
+		var payload := _pending_choices[index] as Dictionary
+		var quest_id := str((payload.get("quest", {}) as Dictionary).get("id", ""))
+		var live := dialogue_choice_payload(quest_id)
+		if live.is_empty():
+			_pending_choices.remove_at(index)
+			continue
+		var objective := live.get("objective", {}) as Dictionary
+		var objective_zone := str(objective.get("zone_id", ""))
+		if objective_zone.is_empty() or objective_zone == current_zone_id:
+			return index
+		index += 1
+	return -1
+
+
+func _open_choice(payload: Dictionary) -> bool:
+	# Re-validate against live state: the queued entry may be stale (the choice
+	# already resolved through the in-dialogue ceremony hand-off), or may belong
+	# to the zone the player just left while another presentation deferred it.
+	var quest_id := str((payload.get("quest", {}) as Dictionary).get("id", ""))
+	var live: Dictionary = dialogue_choice_payload(quest_id)
+	if live.is_empty():
+		return true  # stale entry is intentionally consumed
+	var objective := live.get("objective", {}) as Dictionary
+	var objective_zone := str(objective.get("zone_id", ""))
+	if not objective_zone.is_empty() and objective_zone != current_zone_id:
+		return false
+	_choice_open = true
+	var view := MoralChoiceViewScript.new()
+	get_tree().root.add_child(view)
+	view.present(live)
+	view.closed.connect(func() -> void: release_choice_ceremony())
+	return true
 
 
 # ── input ─────────────────────────────────────────────────────────────────────
@@ -1204,17 +1616,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 
 	if _choice_open:
-		if event.is_action_pressed("ui_accept"):
-			_confirm_choice()
-			get_viewport().set_input_as_handled()
-		elif not _choice_showing_consequence and (event.is_action_pressed("ui_down") or event.is_action_pressed("ui_up")):
-			var objective: Dictionary = _choice_payload.get("objective", {}) as Dictionary
-			var count: int = (objective.get("options", []) as Array).size()
-			if count > 0:
-				_choice_index = (_choice_index + (1 if event.is_action_pressed("ui_down") else count - 1)) % count
-				_render_choice_options()
-			get_viewport().set_input_as_handled()
-		return
+		return  # the MoralChoiceView ceremony owns input while it is open
 
 	if _journal_open:
 		if _journal_view != null and _journal_view.handle_input(event):

@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tools/SaveLoadE2EPreview.gd" id="1"]
+
+[node name="SaveLoadE2EPreview" type="Node"]
+script = ExtResource("1")

@@ -232,19 +232,12 @@ func _draw() -> void:
 	# Items
 	for i in range(_items.size()):
 		if i == _selected:
-<<<<<<< HEAD
-			draw_rect(Rect2(ix - 2.0, iy - 1.0, irx - ix + 4.0, line_h + 1.0), SELECT_BG)
-=======
 			draw_rect(Rect2(ix - 3.0, iy - 2.0, irx - ix + 6.0, line_h + 3.0), SELECT_BG)
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 			_draw_item_indicator(Vector2(ix + 1.0, iy + line_h * 0.5))
 		draw_string(_font, Vector2(ix + ind_w, iy + ascent), _items[i],
 				HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_SIZE, TEXT_COLOR)
 		iy += line_h
 
-<<<<<<< HEAD
-func _draw_item_indicator(center: Vector2) -> void:
-=======
 func _draw_nine_patch(texture: Texture2D, rect: Rect2, margin: float) -> void:
 	var tex_size := texture.get_size()
 	var mx := minf(minf(margin, tex_size.x * 0.45), rect.size.x * 0.45)
@@ -265,7 +258,6 @@ func _draw_item_indicator(center: Vector2) -> void:
 		var rect := Rect2(center.x - 2.0, center.y - IND_H * 0.85, IND_W + 3.0, IND_H * 1.7)
 		draw_texture_rect(_cursor_texture, rect, false)
 		return
->>>>>>> 406cb6a7cdcbc5ac14588fb0d6aa2aa2218a235a
 	var points := PackedVector2Array([
 		Vector2(center.x, center.y - IND_H * 0.5),
 		Vector2(center.x + IND_W - 2.0, center.y),
